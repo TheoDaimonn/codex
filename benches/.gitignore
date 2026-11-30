@@ -1,0 +1,6 @@
+.data/
+.tools/
+results/
+dist/*
+!dist/agent-benches.zip
+__pycache__/

@@ -1,0 +1,31 @@
+[
+  {
+    "id": "reschedule",
+    "prompt": "The project owner left a correction in messages.json. Apply the latest confirmed change to schedule.json in place. Preserve other appointments and fields. Leave messages.json unchanged.",
+    "files": {
+      "messages.json": [
+        {"sequence": 8, "status": "suggested", "text": "Maybe move the design review to Friday."},
+        {"sequence": 7, "status": "confirmed", "text": "Design review is now Thursday. Same time."},
+        {"sequence": 2, "status": "confirmed", "text": "Design review on Tuesday at 11:00."}
+      ],
+      "schedule.json": {"appointments": [
+        {"id": "review", "name": "Design review", "day": "Tuesday", "time": "11:00"},
+        {"id": "retro", "name": "Retrospective", "day": "Friday", "time": "16:00"}
+      ]}
+    },
+    "expected_changes": {"schedule.json": {"appointments": [
+      {"id": "review", "name": "Design review", "day": "Thursday", "time": "11:00"},
+      {"id": "retro", "name": "Retrospective", "day": "Friday", "time": "16:00"}
+    ]}}
+  },
+  {
+    "id": "route-loop",
+    "prompt": "Read pools.json and ranking.json. Choose the highest-ranked eligible model for a background job. Skip any pool whose remaining percent is at or below its chat reserve. In job.json update only the model field. Preserve all input files.",
+    "files": {
+      "pools.json": {"shared": {"remaining": 15, "reserve": 15}, "second": {"remaining": 34, "reserve": 10}},
+      "ranking.json": [{"model": "alpha", "pool": "shared"}, {"model": "beta", "pool": "shared"}, {"model": "gamma", "pool": "second"}],
+      "job.json": {"id": "nightly", "model": null, "state": "ready"}
+    },
+    "expected_changes": {"job.json": {"id": "nightly", "model": "gamma", "state": "ready"}}
+  }
+]
