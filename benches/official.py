@@ -1,6 +1,7 @@
 """Prepare, run and score paired LongMemEval Oracle evaluations."""
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -15,6 +16,7 @@ from urllib.parse import urlsplit
 
 from install import CACHE, FILES, ROOT, checked_data, install_dataset
 from run import invoke, provider_config, setting
+from native_account import NativeClient
 
 AUTHORS = "9e0b455f4ef0e2ab8f2e582289761153549043fc"
 BASELINE = "81425480f1e0a28939d3598da4e682ea1a37277b"
@@ -178,14 +180,43 @@ def prepare(out):
     print(f"{len(cases)} заданий без эталонов: {out}", flush=True)
 
 
-def run_one(side, cmd, model, url, key, prompt, timeout, tools=None):
-    with tempfile.TemporaryDirectory(prefix="sofia-paired-") as directory:
-        root = Path(directory)
+@contextlib.contextmanager
+def isolated_trial():
+    directory = Path(tempfile.mkdtemp(prefix="sofia-paired-"))
+    try:
+        yield directory
+    finally:
+        # A native marketplace helper can finish cloning after app-server exits.
+        # Filesystem cleanup must not discard an otherwise completed answer.
+        for attempt in range(10):
+            try:
+                shutil.rmtree(directory)
+            except FileNotFoundError:
+                break
+            except OSError:
+                if attempt == 9:
+                    print(f"Остался временный каталог прогона {directory}", file=sys.stderr)
+                else:
+                    time.sleep(0.25)
+            else:
+                break
+
+
+def run_one(side, cmd, model, url, key, prompt, timeout, tools=None, *, login=None):
+    with isolated_trial() as root:
         work = root / "workspace"
         work.mkdir()
         home = root / "codex-home"
         home.mkdir()
-        (home / "config.toml").write_text(provider_config(url), encoding="utf-8")
+        config_text = (
+            provider_config(url)
+            if login is None
+            else (
+                'model_provider="openai"\napproval_policy="never"\n[analytics]\nenabled=false\n'
+                '[shell_environment_policy]\ninherit="core"\n'
+            )
+        )
+        (home / "config.toml").write_text(config_text, encoding="utf-8")
         if tools is not None:
             definitions = root / "functions.json"
             trace = root / "calls.jsonl"
@@ -204,12 +235,21 @@ def run_one(side, cmd, model, url, key, prompt, timeout, tools=None):
         for variable in (
             "BENCH_API_KEY",
             "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
             "OPENAI_ORGANIZATION",
             "TELEGRAM_BOT_TOKEN",
             "TELEGRAM_JOIN_PASSWORD",
         ):
             env.pop(variable, None)
-        if side == "codex":
+        if login is not None and side == "codex":
+            command = [
+                sys.executable,
+                str(ROOT / "native_account.py"),
+                cmd["codex"],
+                model,
+            ]
+        elif side == "codex":
             command = [
                 cmd["codex"],
                 "exec",
@@ -225,7 +265,7 @@ def run_one(side, cmd, model, url, key, prompt, timeout, tools=None):
         else:
             command = [
                 cmd["sofia"],
-                "--prompt-stdin",
+                "--prompt-json-stdin" if login is not None else "--prompt-stdin",
                 "--state-dir",
                 str(root / "owner"),
                 "--workspace",
@@ -238,10 +278,15 @@ def run_one(side, cmd, model, url, key, prompt, timeout, tools=None):
         started = time.monotonic()
         result = {"seconds": 0}
         try:
-            code, stdout, stderr = invoke(command, work, env, prompt, timeout)
+            stdin = (
+                prompt
+                if login is None
+                else json.dumps({"prompt": prompt, "nativeLogin": login})
+            )
+            code, stdout, stderr = invoke(command, work, env, stdin, timeout)
             if code:
                 raise ValueError(stderr.strip()[-600:] or f"exit {code}")
-            if side == "codex":
+            if side == "codex" and login is None:
                 events = [
                     json.loads(line) for line in stdout.splitlines() if line.strip()
                 ]
@@ -270,10 +315,11 @@ def run_one(side, cmd, model, url, key, prompt, timeout, tools=None):
                 result["calls"] = [entry for entry in events if "name" in entry]
             result["status"] = "ok"
         except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as exc:
-            result = {
-                "status": "error",
-                "error": str(exc).replace(key, "[redacted]")[-600:],
-            }
+            err = str(exc)
+            for credential in (key, (login or {}).get("accessToken")):
+                if credential:
+                    err = err.replace(credential, "[redacted]")
+            result = {"status": "error", "error": err[-600:]}
         result["seconds"] = round(time.monotonic() - started, 3)
         return result
 
@@ -303,18 +349,25 @@ def collect(
     if not 1 <= args.limit <= count:
         raise ValueError(f"Размер серии должен быть от 1 до {count}.")
     model = setting(args.model, "BENCH_MODEL", "Model")
-    base = setting(args.base_url, "BENCH_BASE_URL", "Base URL")
-    host = urlsplit(base)
-    if (
-        host.username
-        or host.password
-        or host.query
-        or host.fragment
-        or host.scheme not in ("http", "https")
-        or not host.hostname
-    ):
-        raise ValueError("Укажите URL без реквизитов и query-параметров.")
-    key = setting(None, "BENCH_API_KEY", "API key", True)
+    if args.subscription:
+        if args.base_url or not 0 <= args.quota_floor <= 100:
+            raise ValueError(
+                "Для подписки используйте нативное подключение и резерв от 0 до 100%."
+            )
+        base, key = "Codex subscription / native app-server", ""
+    else:
+        base = setting(args.base_url, "BENCH_BASE_URL", "Base URL")
+        host = urlsplit(base)
+        if (
+            host.username
+            or host.password
+            or host.query
+            or host.fragment
+            or host.scheme not in ("http", "https")
+            or not host.hostname
+        ):
+            raise ValueError("Укажите URL без реквизитов и query-параметров.")
+        key = setting(None, "BENCH_API_KEY", "API key", True)
     receipt = read(args.builds)
     if (
         receipt.get("baseline_revision") != BASELINE
@@ -337,39 +390,56 @@ def collect(
         "base_url": base,
         "builds": receipt,
         "timeout": args.timeout,
+        "authentication": "native subscription" if args.subscription else "API key",
+        "codex_entrypoint": "app-server" if args.subscription else "exec",
         "order": "alternating, codex first on even indices",
     }
     manifest = args.out / "conditions.json"
     if manifest.exists() and read(manifest) != series:
         raise ValueError("Эта папка содержит серию с другими условиями.")
     write(manifest, series)
-    for index, item in enumerate(items[: args.limit]):
-        for side in SIDES if index % 2 == 0 else reversed(SIDES):
-            dest = args.out / side / (str(index).zfill(3) + ".json")
-            if dest.exists():
-                old = read(dest)
-                if old["id"] != item["id"]:
-                    raise ValueError("Изменился порядок вопросов.")
-                if old["status"] == "ok":
-                    continue
-                if not args.retry_errors:
-                    raise ValueError(
-                        "Сохранена ошибка. Для повторной попытки есть --retry-errors."
-                    )
-            res = run_one(
-                side,
-                paths,
-                model,
-                base,
-                key,
-                item["prompt"],
-                args.timeout,
-                item.get("tools"),
-            )
-            write(dest, {"id": item["id"], **res})
-            print(index + 1, side, res["status"], flush=True)
-            if res["status"] != "ok":
-                raise ValueError(res["error"])
+    native = (
+        contextlib.closing(NativeClient(tool("codex")))
+        if args.subscription
+        else contextlib.nullcontext(None)
+    )
+    with native as account:
+        for index, item in enumerate(items[: args.limit]):
+            for side in SIDES if index % 2 == 0 else reversed(SIDES):
+                dest = args.out / side / (str(index).zfill(3) + ".json")
+                if dest.exists():
+                    old = read(dest)
+                    if old["id"] != item["id"]:
+                        raise ValueError("Изменился порядок вопросов.")
+                    if old["status"] == "ok":
+                        continue
+                    if not args.retry_errors:
+                        raise ValueError(
+                            "Сохранена ошибка. Для повторной попытки есть --retry-errors."
+                        )
+                login = None
+                if account is not None:
+                    remaining = account.remaining()
+                    if remaining < args.quota_floor:
+                        raise ValueError(
+                            f"Остаток подписки {remaining}%, порог {args.quota_floor}%. Серия сохранена."
+                        )
+                    login = account.external_login()
+                res = run_one(
+                    side,
+                    paths,
+                    model,
+                    base,
+                    key,
+                    item["prompt"],
+                    args.timeout,
+                    item.get("tools"),
+                    login=login,
+                )
+                write(dest, {"id": item["id"], **res})
+                print(index + 1, side, res["status"], flush=True)
+                if res["status"] != "ok":
+                    raise ValueError(res["error"])
 
 
 def results_by_id(rows, key):
@@ -549,6 +619,8 @@ def main():
     run.add_argument("--limit", type=int, default=500)
     run.add_argument("--model")
     run.add_argument("--base-url")
+    run.add_argument("--subscription", action="store_true")
+    run.add_argument("--quota-floor", type=int, default=20)
     run.add_argument("--timeout", type=int, default=300)
     run.add_argument("--retry-errors", action="store_true")
     for action in ("judge", "report"):

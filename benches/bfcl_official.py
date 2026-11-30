@@ -182,7 +182,11 @@ def score(out):
                 "--score-dir",
                 str(graded),
             ],
-            env={**os.environ, "BFCL_PROJECT_ROOT": str(PROJECT), "OPENAI_API_KEY":"unused-offline-evaluation"},
+            env={
+                **os.environ,
+                "BFCL_PROJECT_ROOT": str(PROJECT),
+                "OPENAI_API_KEY": "unused-offline-evaluation",
+            },
             check=True,
         )
         score_file = next(graded.rglob("BFCL_v4_multiple_score.json"))
@@ -221,6 +225,8 @@ def main():
             sub.add_argument("--timeout", type=int, default=300)
             sub.add_argument("--model")
             sub.add_argument("--base-url")
+            sub.add_argument("--subscription", action="store_true")
+            sub.add_argument("--quota-floor", type=int, default=20)
             sub.add_argument("--retry-errors", action="store_true")
     args = parser.parse_args()
     if args.action == "install":
