@@ -4,7 +4,7 @@
 
 ## Первый запуск
 
-Скопируй папку `benches` на другой компьютер и открой в ней терминал. Нужен Python 3.9+. Если `codex --version` уже работает, достаточно двух команд:
+Скачай и распакуй [ZIP со скриптами](https://raw.githubusercontent.com/TheoDaimonn/codex/refs/heads/bench/portable-agent-benchmarks/benches/dist/agent-benches.zip) или скопируй папку `benches`. Открой в ней терминал. Нужен Python 3.9+. Если `codex --version` уже работает, достаточно двух команд:
 
 ```sh
 python3 install.py
