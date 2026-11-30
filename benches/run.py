@@ -16,16 +16,31 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from install import DATASETS, LOCAL_CLI, REVISION, ROOT, checked_data
+from hf_benches import bfcl_cases, longmemeval_cases, matches_call
+from install import (
+    FILES,
+    LOCAL_CLI,
+    REVISION,
+    ROOT,
+    SUITES,
+    checked_data,
+    selected_suites,
+)
 
 
 def get_cases(suite, seed, limit):
     if suite == "workspace":
         return json.loads((ROOT / "workspace.json").read_text(encoding="utf-8"))[:limit]
     try:
+        if suite == "bfcl":
+            return bfcl_cases(seed, limit)
+        if suite == "longmemeval":
+            return longmemeval_cases(seed, limit)
         dataset = json.loads(checked_data(suite))
     except FileNotFoundError as error:
-        raise ValueError(f"{suite}: dataset missing. Run install.py first.") from error
+        raise ValueError(
+            f"{suite}: dataset missing. Run install.py --suite {suite} first."
+        ) from error
     indices = list(range(len(dataset["examples"])))
     random.Random(seed).shuffle(indices)
     cases = []
@@ -133,7 +148,10 @@ def invoke(command, cwd, env, prompt, timeout):
 
 def grade(case, workspace):
     expected = {**case["files"], **case["expected_changes"]}
-    for name, value in expected.items():
+    output_names = list(expected)
+    if "call_reference" in case:
+        output_names.append("answer.json")
+    for name in output_names:
         path = workspace / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 256_000:
             return f"Missing or invalid file: {name}"
@@ -141,7 +159,12 @@ def grade(case, workspace):
             actual = json.loads(path.read_text(encoding="utf-8-sig"))
         except (UnicodeError, ValueError):
             return f"Invalid JSON: {name}"
-        if json.dumps(actual, sort_keys=True) != json.dumps(value, sort_keys=True):
+        if name == "answer.json" and "call_reference" in case:
+            if not matches_call(case["call_reference"], actual):
+                return "Incorrect function name or arguments: answer.json"
+        elif json.dumps(actual, sort_keys=True) != json.dumps(
+            expected[name], sort_keys=True
+        ):
             return f"Unexpected content: {name}"
     return None
 
@@ -214,20 +237,18 @@ def main():
         "--base-url", help="Responses API base URL; default BENCH_BASE_URL or prompt"
     )
     parser.add_argument("--codex", help="Path to the Codex or fork executable")
-    parser.add_argument(
-        "--suite", choices=["all", "workspace", *DATASETS], default="all"
-    )
+    parser.add_argument("--suite", choices=["all", "hf", *SUITES], default="all")
     parser.add_argument(
         "--limit", type=int, default=1, help="Maximum cases per suite (default 1)"
     )
     parser.add_argument(
-        "--seed", type=int, default=42, help="Deterministic BIG-bench sample"
+        "--seed", type=int, default=42, help="Deterministic sample of public datasets"
     )
     parser.add_argument("--timeout", type=int, default=180, help="Seconds per case")
     args = parser.parse_args()
     if args.limit < 1 or args.timeout < 1:
         parser.error("--limit and --timeout must be positive")
-    suites = ["workspace", *DATASETS] if args.suite == "all" else [args.suite]
+    suites = selected_suites(args.suite)
     cases = [(s, c) for s in suites for c in get_cases(s, args.seed, args.limit)]
     cli = codex_command(args.codex)
     version = subprocess.check_output(
@@ -265,6 +286,9 @@ def main():
         "suites": suites,
         "timeout_seconds": args.timeout,
         "bigbench_revision": REVISION,
+        "dataset_revisions": {
+            suite: FILES[SUITES[suite][0]].revision for suite in suites if SUITES[suite]
+        },
         "planned": len(cases),
         "results": [],
         "counts": {"pass": 0, "fail": 0, "error": 0},
