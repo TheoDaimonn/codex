@@ -11,16 +11,25 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 
-import ladybug
 import tomllib
 
 PROJECT = Path(__file__).resolve().parent
+WINDOWS_FTS_DLLS = (
+    "libssl-3-x64.dll",
+    "libcrypto-3-x64.dll",
+    "msvcp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+)
 
 
 def search_extension():
+    import ladybug
+
     database = ladybug.Database(":memory:", buffer_pool_size=64 << 20)
     connection = ladybug.Connection(database)
     try:
@@ -81,9 +90,20 @@ def validate_runtime(runtime):
         )
 
 
-def build(runtime, output):
+def build(runtime, output, windows_dll_dir=None):
     validate_runtime(runtime)
-    extension = search_extension()
+    binaries = []
+    dll_context = nullcontext()
+    if sys.platform == "win32":
+        if windows_dll_dir is None:
+            raise ValueError("Укажи папку с OpenSSL и MSVC через --windows-dll-dir.")
+        binaries = [windows_dll_dir / name for name in WINDOWS_FTS_DLLS]
+        for binary in binaries:
+            if not binary.is_file():
+                raise ValueError(f"Отсутствует библиотека {binary}")
+        dll_context = os.add_dll_directory(str(windows_dll_dir))
+    with dll_context:
+        extension = search_extension()
     release = version("sofia")
     name = f"sofia-{release}-{sys.platform}-{platform.machine()}"
     output.mkdir(parents=True, exist_ok=True)
@@ -148,6 +168,8 @@ def build(runtime, output):
                 "--icon",
                 str(PROJECT / "icons/sofia.ico"),
             ]
+            for binary in binaries:
+                cmd.extend(["--add-binary", f"{binary}:."])
         subprocess.run([*cmd, str(entry)], check=True, cwd=PROJECT)
         bundle = (
             staging / "dist" / ("sofia.app" if sys.platform == "darwin" else "sofia")
@@ -218,5 +240,10 @@ if __name__ == "__main__":
         help="Папка из scripts/build_codex_package.py",
     )
     parser.add_argument("--output", type=Path, default=PROJECT / "dist")
+    parser.add_argument("--windows-dll-dir", type=Path)
     args = parser.parse_args()
-    build(args.runtime.resolve(), args.output.resolve())
+    build(
+        args.runtime.resolve(),
+        args.output.resolve(),
+        args.windows_dll_dir.resolve() if args.windows_dll_dir else None,
+    )

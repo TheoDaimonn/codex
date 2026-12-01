@@ -69,15 +69,33 @@ jobs:
           python-version: "3.12"
       - name: Build the per-user installer
         run: |
+          $dlls = Join-Path $env:RUNNER_TEMP 'sofia-fts-runtime'
+          New-Item -ItemType Directory $dlls | Out-Null
+          $openssl = "$env:ProgramFiles\OpenSSL\bin"
+          $crypto = @("$openssl\libcrypto-3-x64.dll", "$openssl\libssl-3-x64.dll")
+          Copy-Item $crypto $dlls
+          # The Python wheel links the OpenSSL DLLs with the x64 suffix.
+          $pythonDir = python -c "import sys; print(sys.base_prefix)"
+          Copy-Item $crypto $pythonDir
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            Copy-Item (Join-Path $redist.FullName $dll) $dlls
+          }
           python -m pip install uv==0.9.9 playwright==1.56.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv run --directory sofia --python 3.12 --locked --group package python package_desktop.py --runtime ../native-runtime
+          uv run --directory sofia --python "$pythonDir\python.exe" --locked --group package python package_desktop.py --runtime ../native-runtime --windows-dll-dir $dlls
       - name: Install, check the installed catalog and conversation, restart and uninstall
         run: |
           $setup = (Get-ChildItem sofia/dist/*-windows-x64-setup.exe).FullName
           $result = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
           if ($result.ExitCode -ne 0) { throw "Setup exited with $($result.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Sofia"
+          foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','libssl-3-x64.dll','libcrypto-3-x64.dll') {
+            if (!(Test-Path "$app\_internal\$dll")) { throw "Missing bundled DLL: $dll" }
+          }
           $shell = New-Object -ComObject WScript.Shell
           foreach ($special in 'DesktopDirectory','Programs') {
             $shortcut = Join-Path ([Environment]::GetFolderPath($special)) 'Sofia.lnk'

@@ -31,7 +31,7 @@ CODEX_REPO_ROOT="$PWD" python3 scripts/build_codex_package.py --target aarch64-a
 uv run --directory sofia --locked --group package python package_desktop.py --runtime /tmp/sofia-runtime
 ```
 
-Сборщик включает интерпретатор Python, SQLite, LadybugDB с FTS, нативный Codex, rg и платформенные помощники. Загружает FTS на этапе сборки. На Windows сборщику требуется Inno Setup 6. Артефакты и контрольные суммы записываются в `sofia/dist/`. Для проверки установленного приложения выполните `python sofia/smoke_desktop.py /path/to/installed/executable` из исходного дерева той же сборки. Тест проверяет версию, которую Codex передаёт серверу каталога, выбор Sol и отправку сообщения. После перезапуска он проверяет беседу, рабочую папку и поиск по графу.
+Сборщик включает интерпретатор Python, SQLite, LadybugDB с FTS, нативный Codex, rg и платформенные помощники. Загружает FTS на этапе сборки. На Windows сборщику требуется Inno Setup 6 и каталог библиотек OpenSSL и MSVC x64, указанный через `--windows-dll-dir`. Артефакты и контрольные суммы записываются в `sofia/dist/`. Для проверки установленного приложения выполните `python sofia/smoke_desktop.py /path/to/installed/executable` из исходного дерева той же сборки. Тест проверяет версию, которую Codex передаёт серверу каталога, выбор Sol и отправку сообщения. После перезапуска он проверяет беседу, рабочую папку и поиск по графу.
 
 Пользовательские данные лежат в `~/Library/Application Support/sofia`, `%LOCALAPPDATA%/sofia` или `$XDG_DATA_HOME/sofia` (обычно `~/.local/share/sofia`). Путь можно изменить через `--state-dir`.
 
