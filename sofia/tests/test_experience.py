@@ -15,6 +15,40 @@ class PersonalExperience(unittest.TestCase):
         self.graph = Knowledge(Path(folder.name) / "graph")
         self.addCleanup(self.graph.close)
 
+    def test_map_contains_edges_across_the_former_page_boundary(self):
+        copies = [
+            self.graph.action(
+                {
+                    "operation": "create",
+                    "kind": "claim",
+                    "title": f"Orion {i:02}",
+                    "domain": "test",
+                    "reason": "Fixture",
+                },
+                "owner",
+            )
+            for i in range(45)
+        ]
+        first, last = copies[0], copies[-1]
+        self.graph.action(
+            {
+                "operation": "link",
+                "id": first["id"],
+                "version": first["version"],
+                "target": last["id"],
+                "relation": "related",
+                "reason": "Fixture",
+            },
+            "owner",
+        )
+        result = self.graph.action({"operation": "graph", "query": "Orion"}, "owner")
+        self.assertTrue({row["id"] for row in copies} <= set(result["matches"]))
+        self.assertGreater(len(result["nodes"]), 40)
+        self.assertIn(
+            {"source": first["id"], "target": last["id"], "relation": "related"},
+            result["edges"],
+        )
+
     def test_quartile_preserves_pins_and_requires_current_revision(self):
         records = []
         for i in range(9):

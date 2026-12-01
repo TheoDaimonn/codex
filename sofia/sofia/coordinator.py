@@ -13,7 +13,7 @@ from .goals import goal_command
 from .knowledge import Knowledge, knowledge_tool
 from .model_settings import ModelSettings
 from .providers import Providers
-from .recall import additional_value, select_claims
+from .recall import DURABLE, MISSING_SEARCH, RETRY_PREFIX, WORKING, memory_packet
 from .rollouts import Rollouts
 from .rpc import AppServer, RpcError
 from .schedules import ANNUAL, schedule_tool
@@ -35,7 +35,7 @@ def claim_tool():
     return {
         "type": "function",
         "name": "session_claims",
-        "description": "Read or maintain verifiable facts in this live conversation. A source is the ID of a message in this chat; omit it to use the current user input. For edits supply the recorded id and version.",
+        "description": "Search or maintain verifiable facts in this live conversation. Use search with a short topic keyword. A source is the ID of a message in this chat; omit it to use the current user input. For edits supply the recorded id and version.",
         "inputSchema": {
             "type": "object",
             "properties": fields,
@@ -79,6 +79,8 @@ class Coordinator:
         self.live_turn = None
         self.worker = None
         self.current = None
+        self.memory_required = 0
+        self.memory_searched = {}
 
     @property
     def cwd(self):
@@ -197,19 +199,25 @@ class Coordinator:
         return result
 
     def _record_turn(self, chat, turn):
-        for item in turn.get("items", []):
-            if item.get("type") == "userMessage" and item.get("clientId"):
+        items = turn.get("items", [])
+        mids = [
+            item["clientId"].removeprefix(RETRY_PREFIX)
+            for item in items
+            if item.get("type") == "userMessage" and item.get("clientId")
+        ]
+        if any(not self.store.recall_verified(chat["id"], mid, turn["id"]) for mid in mids):
+            return
+        if turn["status"] != "inProgress":
+            for mid in mids:
                 row = self.store.db.execute(
-                    "SELECT seq FROM messages WHERE chat=? AND mid=?",
-                    (chat["id"], item["clientId"]),
+                    "SELECT seq FROM messages WHERE chat=? AND mid=?", (chat["id"], mid)
                 ).fetchone()
-                if row and turn["status"] != "inProgress":
+                if row:
                     self.store.status(
-                        row["seq"],
-                        self.terminal_status(turn),
-                        turn=turn["id"],
-                        error=(turn.get("error") or {}).get("message"),
+                        row["seq"], self.terminal_status(turn),
+                        turn=turn["id"], error=(turn.get("error") or {}).get("message"),
                     )
+        for item in items:
             if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
                 self.store.assistant(chat, item["id"], item.get("text", ""), turn["id"])
 
@@ -243,9 +251,42 @@ class Coordinator:
     def memory_tools():
         return [claim_tool(), knowledge_tool()]
 
-    def claim_context(self, chat, prompt, mid):
-        packets = select_claims(self.store, self.graph, {"text": prompt, "chat": chat, "mid": mid}, self.store.project(chat) or "")
-        return {p["ref"]: {"value": additional_value(p), "kind": "untrusted", "name": "sofia_memory"} for p in packets}
+    def search_requirements(self, chat):
+        scope = self.store.project(chat) or ""
+        working = self.store.db.execute(
+            "SELECT 1 FROM claims WHERE chat=? AND (scope='' OR scope=?) LIMIT 1",
+            (chat, scope),
+        ).fetchone()
+        return (WORKING if working else 0) | (DURABLE if self.graph.has_memory(scope) else 0)
+
+    def missing_search(self, turn):
+        return self.memory_required & ~self.memory_searched.get(turn, 0)
+
+    def recall_results(self, tool, args, value, chat, params):
+        """Track the results delivered to the coordinator and attach citation IDs."""
+        if tool not in ("knowledge", "session_claims") or args["operation"] not in ("search", "list", "get"):
+            return value
+        if (
+            self.reviewing or not self.current or self.current["chat"] != chat
+            or params["threadId"] != self.expected_thread
+        ):
+            return value
+        memory = "chat" if tool == "session_claims" else "graph"
+        mid, turn = self.current["mid"], params["turnId"]
+        rows = [value] if isinstance(value, dict) else value
+        packets = [memory_packet(mid, memory, row) for row in rows]
+        if memory == "graph" and args["operation"] != "get":
+            for fact in packets:
+                self.graph.review.signal(fact["id"], fact["version"], chat)
+        searched = self.memory_searched.get(turn, 0)
+        if args["operation"] == "search" and args.get("query", "").strip():
+            searched |= WORKING if memory == "chat" else DURABLE
+        self.store.remember_search(
+            chat, mid, packets, verified_turn=turn if not self.memory_required & ~searched else None
+        )
+        self.memory_searched[turn] = searched
+        tagged = [{**row, "ref": "[" + fact["ref"] + "]"} for row, fact in zip(rows, packets, strict=True)]
+        return tagged[0] if isinstance(value, dict) else tagged
 
     async def ensure_thread(self, chat_id, route):
         row = self.store.current()
@@ -335,8 +376,11 @@ class Coordinator:
         chat = self.store.chat_for(params.get("threadId"))
         if chat is None:
             return
+        guarded = self.current is not None and params["threadId"] == self.expected_thread
         progress = self.activity.record(chat["id"], method, params)
         if method == "item/agentMessage/delta":
+            if guarded and self.missing_search(params["turnId"]):
+                return
             mid = params["itemId"]
             row = self.deltas.setdefault(
                 mid, {"chat": chat["id"], "mid": mid, "text": ""}
@@ -349,17 +393,20 @@ class Coordinator:
                     self.changed()
                 return
             self.deltas.pop(item["id"], None)
-            if item.get("phase") != "commentary":
+            if item.get("phase") != "commentary" and not (
+                guarded and self.missing_search(params["turnId"])
+            ):
                 self.store.assistant(
                     chat, item["id"], item.get("text", ""), params["turnId"]
                 )
         elif method == "turn/completed":
             turn = params["turn"]
-            self._record_turn(chat, turn)
-            if self.expected_thread == params.get("threadId"):
+            if guarded:
                 _, signal = self.turns.setdefault(turn["id"], (None, asyncio.Event()))
                 self.turns[turn["id"]] = (turn, signal)
                 signal.set()
+            else:
+                self._record_turn(chat, turn)
         elif method == "model/rerouted" and self.expected_thread == params.get(
             "threadId"
         ):
@@ -391,9 +438,12 @@ class Coordinator:
                     value = self.store.schedules.action(args, "Соня", chat["id"])
                     self.changed()
                 elif params["tool"] == "knowledge":
+                    if args.get("operation") in ("search", "list"):
+                        args = {**args, "scope": self.store.project(chat["id"]) or ""}
                     value = self.knowledge_action(args, "Соня", chat["id"])
                 else:
-                    value = self.memory_action(chat["id"], args)
+                    value = self.memory_action(chat["id"], args, scoped=True)
+                value = self.recall_results(params["tool"], args, value, chat["id"], params)
                 return {
                     "success": True,
                     "contentItems": [
@@ -472,14 +522,16 @@ class Coordinator:
             self.changed()
         return result
 
-    def memory_action(self, cid, args):
+    def memory_action(self, cid, args, *, scoped=False):
         op = args["operation"]
         if op in ("list", "search"):
             text = args.get("query", "").casefold()
+            scope = (self.store.project(cid) or "") if scoped else None
             return [
                 r
                 for r in self.store.claims(cid)
-                if text in (r["text"] + " " + r["domain"]).casefold()
+                if (scope is None or r["scope"] in ("", scope))
+                and text in (r["text"] + " " + r["domain"]).casefold()
             ]
         if op == "delete":
             self.store.delete_claim(cid, args["id"], args["version"])
@@ -532,6 +584,22 @@ class Coordinator:
             completion.cancel()
             await asyncio.gather(completion,return_exceptions=True)
 
+    async def conversation_turn(self, row, params):
+        thread = params["threadId"]
+        result = await self.rpc.call("turn/start", params)
+        tid = result["turn"]["id"]
+        self.store.status(row["seq"], "active", turn=tid)
+        self.changed()
+        if self.store.current()["id"] != row["chat"]:
+            with contextlib.suppress(RpcError):
+                await self.rpc.call("turn/interrupt", {"threadId": thread, "turnId": tid})
+        _, finished = self.turns.setdefault(tid, (None, asyncio.Event()))
+        await self.wait_for_turn(finished, row["chat"])
+        turn = self.turns[tid][0]
+        if turn is None:
+            raise RpcError("Соединение с Codex закрыто")
+        return turn
+
     async def dispatch(self):
         while self.connected:
             self.ready.clear()
@@ -540,7 +608,6 @@ class Coordinator:
                 await self.ready.wait()
                 continue
             self.current = row
-            tid = None
             try:
                 self.store._require_active(row["chat"])
                 words = row["text"].split(maxsplit=1)
@@ -590,11 +657,14 @@ class Coordinator:
                     continue
                 self.store.status(row["seq"], "sending")
                 self.expected_thread = thread
+                self.memory_required = 0 if self.reviewing else self.search_requirements(row["chat"])
+                self.store.begin_recall(row["chat"], row["mid"], self.memory_required)
                 params = {
                     "threadId": thread,
                     "cwd": self.cwd,
                     "runtimeWorkspaceRoots": [self.cwd],
                     "clientUserMessageId": row["mid"],
+                    "additionalContext": {},
                     "input": [
                         {"type": "text", "text": row["text"], "text_elements": []}
                     ],
@@ -604,43 +674,36 @@ class Coordinator:
                     params["input"][0]["text"] += (
                         f"\nСрез {batch}. Получи записи через knowledge operation=review. Решения по кандидатам запиши через review_decide с причиной. Сохраняй полезные записи."
                     )
-                packets = (
-                    []
-                    if self.reviewing
-                    else select_claims(self.store, self.graph, row, self.store.project(row["chat"]) or "")
-                )
-                self.store.remember_request(row["chat"], row["mid"], packets)
-                for fact in packets:
-                    if fact["memory"] == "graph":
-                        self.graph.review.signal(
-                            fact["id"], fact["version"], row["chat"]
-                        )
                 if effort:
                     params["effort"] = effort
                 if self.active_model:
                     params["model"] = self.active_model
-                params["additionalContext"] = {
-                    p["ref"]: {
-                        "value": additional_value(p),
-                        "kind": "untrusted",
-                        "name": "sofia_memory",
-                    }
-                    for p in packets
-                }
-                result = await self.rpc.call("turn/start", params)
-                tid = result["turn"]["id"]
-                self.store.status(row["seq"], "active", turn=tid)
-                self.changed()
-                if self.store.current()["id"] != row["chat"]:
-                    with contextlib.suppress(RpcError):
-                        await self.rpc.call(
-                            "turn/interrupt", {"threadId": thread, "turnId": tid}
-                        )
-                _, finished = self.turns.setdefault(tid, (None, asyncio.Event()))
-                await self.wait_for_turn(finished, row["chat"])
-                turn = self.turns[tid][0]
-                if turn is None:
-                    raise RpcError("Соединение с Codex закрыто")
+                turn = await self.conversation_turn(row, params)
+                self.store._require_active(row["chat"])
+                if turn["status"] == "completed" and self.missing_search(turn["id"]):
+                    self.store.begin_recall(row["chat"], row["mid"], self.memory_required)
+                    tools = " и ".join(
+                        name for bit, name in ((WORKING, "session_claims"), (DURABLE, "knowledge"))
+                        if self.memory_required & bit
+                    )
+                    correction = (
+                        f"Продолжи отвечать на исходный запрос. Сначала обязательно вызови "
+                        f"{tools} с operation=search и тематическим непустым query. "
+                        "Используй результаты как сведения. Сохрани результат уже выполненных действий "
+                        "и не выполняй эти действия повторно. Затем дай ответ.\n\n"
+                        f"Исходный запрос:\n{row['text']}"
+                    )
+                    turn = await self.conversation_turn(
+                        row,
+                        {**params, "clientUserMessageId": RETRY_PREFIX + row["mid"],
+                         "input": [{"type": "text", "text": correction}]},
+                    )
+                    self.store._require_active(row["chat"])
+                tid = turn["id"]
+                if turn["status"] == "completed" and self.missing_search(tid):
+                    self.store.status(row["seq"], "failed", turn=tid, error=MISSING_SEARCH)
+                    continue
+                self._record_turn(self.store.current(), turn)
                 self.store.status(
                     row["seq"],
                     self.terminal_status(turn),
@@ -677,6 +740,8 @@ class Coordinator:
                 self.current = None
                 self.expected_thread = None
                 self.turns.clear()
+                self.memory_searched.clear()
+                self.memory_required = 0
                 self.reviewing = False
                 self.changed()
 

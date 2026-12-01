@@ -119,8 +119,7 @@ class Team:
                 self.db.execute("INSERT OR IGNORE INTO native_thread_ids VALUES(?,?)", (thread,row["chat"]))
         else:
             await self.host.rpc.call("thread/resume", {"threadId": thread,"cwd": cwd})
-        packets = self.host.claim_context(row["chat"], prompt, request)
-        result = await self.host.rpc.call("turn/start", {"threadId": thread, "cwd": cwd, "runtimeWorkspaceRoots": [cwd], "clientUserMessageId":request, "turnTrigger":"worker", "additionalContext":packets, "input":[{"type":"text","text":prompt}]})
+        result = await self.host.rpc.call("turn/start", {"threadId": thread, "cwd": cwd, "runtimeWorkspaceRoots": [cwd], "clientUserMessageId":request, "turnTrigger":"worker", "additionalContext":{}, "input":[{"type":"text","text":prompt}]})
         with self.db:
             self.db.execute("UPDATE work_runs SET turn=?,status='active',updated=? WHERE id=? AND status='starting'", (result["turn"]["id"],time.time(),row["id"]))
         return self.get(row["id"],row["chat"])

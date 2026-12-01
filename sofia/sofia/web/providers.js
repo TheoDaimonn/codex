@@ -28,9 +28,8 @@ async function profilesList() {
     await profilesList();
   };
   sheet.append(
-    graphButton(
-      active ? "Подключить штатную модель Codex" : "✓ Штатная модель Codex",
-      () => pick(""),
+    graphButton(active ? "Использовать Codex в чате" : "✓ Codex в чате", () =>
+      pick(""),
     ),
   );
   const connections = new Map();
@@ -65,9 +64,14 @@ async function profilesList() {
       for (const member of members)
         chooser.add(new Option(member.model, member.id));
       chooser.value = current.id;
-      const choose = graphButton("Выбрать", () => pick(chooser.value));
+      const choose = graphButton("Использовать в чате", () =>
+        pick(chooser.value),
+      );
       chooser.onchange = () => {
-        choose.textContent = chooser.value === active ? "✓ Выбрана" : "Выбрать";
+        choose.textContent =
+          chooser.value === active
+            ? "✓ Используется в чате"
+            : "Использовать в чате";
         choose.disabled = chooser.value === active;
       };
       chooser.onchange();

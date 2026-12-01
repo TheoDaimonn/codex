@@ -60,6 +60,10 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
       .locator("#composer-options button")
       .filter({ hasText: /gpt-6.2-astra/i })
       .click();
+    await page
+      .locator("#model-name")
+      .getByText(/gpt-6.2-astra/i)
+      .waitFor();
     await button("Уровень рассуждений").click();
     await shot("effort-picker");
     await page
@@ -162,7 +166,88 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await page.getByRole("heading", { name: "Происхождение записи" }).waitFor();
     await button("История изменений").click();
     await page.getByText("Создание · v1").waitFor();
+    const graph = page.locator("#graph-map");
+    const svg = graph.getByRole("group", { name: "Интерактивный граф знаний" });
+    const knowledge = async (data) => {
+      const response = await page.request.post(
+        new URL("/api/knowledge", url).href,
+        { data },
+      );
+      assert.equal(response.status(), 200);
+      return response.json();
+    };
+    const linked = await knowledge({
+      operation: "create",
+      kind: "skill",
+      title: "Сверка отчёта",
+      domain: "проект",
+      body: "Сначала проверь отчёт",
+      reason: "Тест связи",
+    });
+    const existing = (
+      await knowledge({ operation: "search", query: "Регламент" })
+    )[0];
+    await knowledge({
+      operation: "link",
+      id: existing.id,
+      version: existing.version,
+      target: linked.id,
+      relation: "requires",
+      reason: "Тест связи",
+    });
+    await nav("knowledge");
+    await button("Сверка отчёта", graph).waitFor();
+    await button("Регламент отчёта", graph).click();
+    const inspector = page.locator("#graph-results");
+    await inspector
+      .getByRole("heading", { name: "Регламент отчёта" })
+      .waitFor();
+    await button("→ требует · Сверка отчёта", inspector).click();
+    await inspector.getByRole("heading", { name: "Сверка отчёта" }).waitFor();
+    await button("← Назад").click();
+    await inspector
+      .getByRole("heading", { name: "Регламент отчёта" })
+      .waitFor();
+    await button("Вперёд →").click();
+    await inspector.getByRole("heading", { name: "Сверка отчёта" }).waitFor();
+    await button("Вместить граф", graph).click();
+    const beforeZoom = await svg.getAttribute("viewBox");
+    await svg.hover({ position: { x: 45, y: 55 } });
+    await page.mouse.wheel(0, -240);
+    await page.waitForFunction(
+      (previous) =>
+        document.querySelector("#graph-map svg").getAttribute("viewBox") !==
+        previous,
+      beforeZoom,
+    );
+    const beforeDrag = await svg.getAttribute("viewBox");
+    const frame = await svg.boundingBox();
+    await page.mouse.move(frame.x + 30, frame.y + 35);
+    await page.mouse.down();
+    await page.mouse.move(frame.x + 95, frame.y + 120);
+    await page.mouse.up();
+    assert.notEqual(await svg.getAttribute("viewBox"), beforeDrag);
+    await button("Развернуть", graph).click();
+    await page.locator("#graph-expanded[open]").waitFor();
+    await button("Вместить граф", graph).click();
+    await shot("knowledge-expanded");
+    await page.keyboard.press("Escape");
+    await page.locator("#graph-host #graph-map").waitFor();
+    await page.getByLabel("Поиск по опыту").fill("Сверка");
+    await button("Найти").click();
+    await graph.getByText(/^Найдено: 1 из /).waitFor();
+    await page.getByLabel("Поиск по опыту").clear();
+    await button("Найти").click();
     await shot("knowledge");
+    await page.setViewportSize({ width: 320, height: 650 });
+    await noOverflow();
+    await button("Развернуть", graph).click();
+    await page.locator("#graph-expanded[open]").waitFor();
+    await button("Вместить граф", graph).click();
+    await shot("mobile-knowledge-expanded");
+    await button("Свернуть граф").click();
+    await page.locator("#graph-host #graph-map").waitFor();
+    await page.setViewportSize({ width: 1360, height: 840 });
     await nav("usage");
     await page.getByRole("heading", { name: "По моделям" }).waitFor();
     await page.getByLabel("Период").selectOption("30");
@@ -232,8 +317,20 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await page
       .getByText("OpenAI Responses · Моделей: 2", { exact: true })
       .waitFor();
+    const connection = page
+      .locator("#profile-list .card")
+      .filter({ hasText: "Тестовый сервер" });
+    await connection
+      .getByLabel("Модель", { exact: true })
+      .selectOption({ label: "fixture-alternative" });
+    await button("Использовать в чате", connection).click();
+    await button("✓ Используется в чате", connection).waitFor();
     await shot("settings");
     await nav("chat");
+    await page
+      .locator("#model-name")
+      .getByText("fixture-alternative", { exact: true })
+      .waitFor();
     await button("Выбрать модель").click();
     await page
       .locator("#composer-options button")

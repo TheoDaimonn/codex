@@ -260,10 +260,28 @@
               <i data-icon="plus"></i>Создать запись</button
             ><button id="graph-import">Импорт из Codex</button
             ><button id="graph-mcp">Добавить MCP</button
-            ><button id="graph-review">Годовая ревизия</button
-            ><button id="graph-back" hidden>← Назад</button>
+            ><button id="graph-review">Годовая ревизия</button>
           </div>
-          <div id="graph-results" aria-live="polite"></div>
+          <div id="graph-host">
+            <section id="graph-workspace" aria-label="Граф опыта">
+              <div id="graph-navigation" class="actions">
+                <button id="graph-back" disabled>← Назад</button>
+                <button id="graph-forward" disabled>Вперёд →</button>
+                <button id="graph-center" disabled>К узлу</button>
+              </div>
+              <div id="graph-layout">
+                <div id="graph-map"></div>
+                <aside
+                  id="graph-results"
+                  aria-label="Детали записи"
+                  hidden
+                ></aside>
+              </div>
+            </section>
+          </div>
+          <dialog id="graph-expanded" aria-label="Граф знаний на весь экран">
+            <button id="graph-close">Свернуть граф</button>
+          </dialog>
         </div>
         <div id="agents" class="page scroll" hidden>
           <div class="page-heading">

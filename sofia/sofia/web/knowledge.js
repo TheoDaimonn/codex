@@ -16,9 +16,11 @@ const relationTypes = {
   in_domain: "в домене",
   source: "источник",
 };
-let graphOffset = 0,
-  graphStack = [],
-  graphRequest = 0;
+let graphHistory = [null],
+  graphIndex = 0,
+  graphRequest = 0,
+  mapRequest = 0,
+  graphView;
 
 function graphCall(operation, data = {}) {
   return request("knowledge", { operation, ...data });
@@ -47,52 +49,87 @@ function selectOptions(map, selected) {
   return selector;
 }
 
-async function graphBrowse() {
-  const sequence = ++graphRequest;
-  const { nodes: rows, edges } = await graphCall("graph", {
+function graphPanel(...content) {
+  const panel = el("graph-results");
+  panel.replaceChildren(...content);
+  panel.hidden = !content.length;
+  if (content.length && matchMedia("(max-width: 760px)").matches)
+    panel.scrollIntoView({ block: "start" });
+}
+
+function updateGraphNavigation() {
+  const active = graphHistory[graphIndex];
+  el("graph-back").disabled = graphIndex === 0;
+  el("graph-forward").disabled = graphIndex === graphHistory.length - 1;
+  el("graph-center").disabled = !active;
+  graphView?.highlight(active);
+}
+
+function expandGraph() {
+  const dialog = el("graph-expanded");
+  dialog.append(el("graph-workspace"));
+  dialog.showModal();
+  el("graph-close").focus();
+}
+
+async function graphBrowse({ focusMatches = false } = {}) {
+  const sequence = ++mapRequest;
+  const {
+    nodes: rows,
+    edges,
+    matches,
+  } = await graphCall("graph", {
     query: el("graph-query").value,
     domain: el("graph-domain").value,
-    offset: graphOffset,
   });
-  if (sequence !== graphRequest) return;
-  graphStack = [];
-  el("graph-back").hidden = true;
-  const items = rows.length ? [knowledgeMap(rows, edges)] : [];
-  if (!items.length)
-    items.push(
+  if (sequence !== mapRequest) return;
+  const position = graphView?.position();
+  graphView?.dispose();
+  graphView = null;
+  if (rows.length) {
+    graphView = knowledgeMap(rows, edges, {
+      previous: position,
+      expand: expandGraph,
+      open: (id) => openGraph(id).catch((err) => notice(err.message)),
+    });
+    el("graph-map").replaceChildren(graphView.box);
+    graphView.filter(matches);
+    if (focusMatches && matches?.length) graphView.focus(matches);
+    if (focusMatches && matches?.length === 0)
+      notice("Совпадений в графе нет.");
+  } else {
+    el("graph-map").replaceChildren(
       emptyState(
         "graph",
-        el("graph-query").value || el("graph-domain").value
-          ? "Ничего не найдено"
-          : "База знаний пока пуста",
-        el("graph-query").value || el("graph-domain").value
-          ? "Попробуй другую формулировку или домен."
-          : "Создай первую запись или импортируй навыки из Codex.",
+        "База знаний пока пуста",
+        "Создай запись или импортируй навыки из Codex.",
       ),
     );
-  const pages = node("div", undefined, "actions");
-  if (graphOffset)
-    pages.append(
-      graphButton("Предыдущая страница", () => {
-        graphOffset -= 40;
-        return graphBrowse();
-      }),
-    );
-  if (rows.length === 40)
-    pages.append(
-      graphButton("Следующая страница", () => {
-        graphOffset += 40;
-        return graphBrowse();
-      }),
-    );
-  el("graph-results").replaceChildren(...items, pages);
+  }
+  updateGraphNavigation();
 }
-async function openGraph(id, offset = 0, push = true) {
+
+function showGraphOverview() {
+  ++graphRequest;
+  graphPanel();
+  updateGraphNavigation();
+}
+
+async function openGraph(id, { index = null, center = false } = {}) {
+  if (!id) {
+    graphIndex = index ?? 0;
+    showGraphOverview();
+    return;
+  }
   const sequence = ++graphRequest;
-  const row = await graphCall("get", { id, offset });
+  const row = await graphCall("get", { id, all_neighbors: true });
   if (sequence !== graphRequest) return;
-  if (push && graphStack.at(-1) !== id) graphStack.push(id);
-  el("graph-back").hidden = false;
+  if (index !== null) graphIndex = index;
+  else if (graphHistory[graphIndex] !== id) {
+    graphHistory = [...graphHistory.slice(0, graphIndex + 1), id];
+    graphIndex += 1;
+  }
+  updateGraphNavigation();
   const card = node("section", undefined, "card");
   card.append(
     node(
@@ -111,6 +148,7 @@ async function openGraph(id, offset = 0, push = true) {
   if (row.source_chat && row.source_mid) {
     card.append(
       graphButton("Исходное сообщение", async () => {
+        el("graph-expanded").close();
         selected = row.source_chat;
         selectPage("chat");
         await refresh();
@@ -144,7 +182,9 @@ async function openGraph(id, offset = 0, push = true) {
     );
     for (const basis of o.change.basis || [])
       lineage.append(
-        graphButton("Основание · " + basis.title, () => openGraph(basis.id)),
+        graphButton("Основание · " + basis.title, () =>
+          openGraph(basis.id, { center: true }),
+        ),
       );
   } else lineage.append(node("p", "В истории нет записи о создании."));
   const timeline = node("ol");
@@ -184,7 +224,7 @@ async function openGraph(id, offset = 0, push = true) {
               (relationTypes[ch.relation] || ch.relation) +
                 " · " +
                 (ch.title || ch.target),
-              () => openGraph(ch.target),
+              () => openGraph(ch.target, { center: true }),
             ),
           );
         if (ch.node?.body) {
@@ -216,7 +256,7 @@ async function openGraph(id, offset = 0, push = true) {
           relationTypes[edge.relation] +
           " · " +
           edge.title,
-        () => openGraph(edge.id),
+        () => openGraph(edge.id, { center: true }),
       ),
     );
     if (edge.direction === "out")
@@ -229,19 +269,12 @@ async function openGraph(id, offset = 0, push = true) {
             relation: edge.relation,
             reason: "Владелец убрал связь в Knowledge",
           });
+          await graphBrowse();
           await openGraph(id);
         }),
       );
     edges.append(line);
   }
-  if (offset)
-    edges.append(
-      graphButton("Предыдущие связи", () => openGraph(id, offset - 40)),
-    );
-  if (row.neighbors.length === 40)
-    edges.append(
-      graphButton("Следующие связи", () => openGraph(id, offset + 40)),
-    );
   const form = node("form");
   const query = node("input"),
     target = node("select"),
@@ -282,33 +315,19 @@ async function openGraph(id, offset = 0, push = true) {
         relation: relation.value,
         reason: linkReason.value.trim() || "Владелец добавил связь в Knowledge",
       });
+      await graphBrowse();
       await openGraph(id);
     } catch (err) {
       notice(err.message);
     }
   };
   edges.append(form);
-  const nodes = [
-    row,
-    ...new Map(
-      row.neighbors.filter((n) => n.id !== id).map((n) => [n.id, n]),
-    ).values(),
-  ];
-  const links = row.neighbors.map((n) => ({
-    source: n.direction === "out" ? id : n.id,
-    target: n.direction === "out" ? n.id : id,
-    relation: n.relation,
-  }));
-  el("graph-results").replaceChildren(
-    knowledgeMap(nodes, links, id),
-    card,
-    lineage,
-    edges,
-  );
+  graphPanel(card, lineage, edges);
+  if (center) graphView?.focus([id]);
 }
+
 function editGraph(row) {
   ++graphRequest;
-  el("graph-back").hidden = false;
   const form = node("form", undefined, "card"),
     kind = selectOptions(graphTypes, row?.kind || "claim");
   const title = node("input"),
@@ -336,6 +355,7 @@ function editGraph(row) {
     labeled("Закрепить", pinned),
     labeled("Причина изменения", reason),
     node("button", "Сохранить", "primary"),
+    graphButton("Отменить", () => openGraph(graphHistory[graphIndex])),
   );
   if (row) {
     const remove = graphButton("Удалить запись", async () => {
@@ -349,6 +369,9 @@ function editGraph(row) {
         version: row.version,
         reason: reason.value,
       });
+      graphHistory = graphHistory.filter((id) => id !== row.id);
+      graphIndex = 0;
+      showGraphOverview();
       await graphBrowse();
     });
     remove.type = "button";
@@ -368,25 +391,40 @@ function editGraph(row) {
         pinned: pinned.checked,
         reason: reason.value,
       });
-      await openGraph(saved.id);
+      await graphBrowse();
+      await openGraph(saved.id, { center: true });
     } catch (err) {
       notice(err.message);
     }
   };
-  el("graph-results").replaceChildren(form);
+  graphPanel(form);
   title.focus();
 }
 el("graph-search").onsubmit = (e) => {
   e.preventDefault();
-  graphOffset = 0;
-  graphBrowse().catch((e) => notice(e.message));
+  graphBrowse({ focusMatches: true }).catch((e) => notice(e.message));
 };
 el("graph-new").onclick = () => editGraph(null);
-el("graph-back").onclick = () => {
-  graphStack.pop();
-  const id = graphStack.at(-1);
-  (id ? openGraph(id) : graphBrowse()).catch((e) => notice(e.message));
+el("graph-back").onclick = () => moveGraph(-1);
+el("graph-forward").onclick = () => moveGraph(1);
+el("graph-center").onclick = () => graphView?.focus([graphHistory[graphIndex]]);
+el("graph-close").onclick = () => el("graph-expanded").close();
+el("graph-expanded").onclose = () => {
+  el("graph-host").append(el("graph-workspace"));
+  el("graph-workspace")
+    .querySelector(".map-expand")
+    ?.focus({ preventScroll: true });
 };
+
+async function moveGraph(direction) {
+  const index = graphIndex + direction;
+  const id = graphHistory[index];
+  try {
+    await openGraph(id, { index, center: true });
+  } catch (err) {
+    notice(err.message);
+  }
+}
 
 el("graph-review").onclick = async () => {
   try {
@@ -403,7 +441,7 @@ el("graph-review").onclick = async () => {
     for (const entry of preview.items) {
       list.append(
         graphButton(entry.title + " · " + entry.score.toFixed(2), () =>
-          openGraph(entry.id),
+          openGraph(entry.id, { center: true }),
         ),
         node(
           "p",
@@ -436,7 +474,8 @@ el("graph-review").onclick = async () => {
     }
     if (!archive.batches.length)
       previous.append(node("p", "Пока не было ежегодных запусков."));
-    el("graph-results").replaceChildren(list, previous);
+    ++graphRequest;
+    graphPanel(list, previous);
   } catch (err) {
     notice(err.message);
   }
@@ -498,7 +537,7 @@ el("graph-mcp").onclick = () => {
     tokenField,
     envField,
     node("button", "Подключить", "primary"),
-    graphButton("Отменить", graphBrowse),
+    graphButton("Отменить", () => openGraph(graphHistory[graphIndex])),
   );
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -514,10 +553,11 @@ el("graph-mcp").onclick = () => {
             ? { variable: variable.value }
             : {}),
       });
+      showGraphOverview();
       await graphBrowse();
     } catch (err) {
       notice(err.message);
     }
   };
-  el("graph-results").replaceChildren(form);
+  graphPanel(form);
 };

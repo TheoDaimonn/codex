@@ -13,7 +13,7 @@ TABLES = {
     "messages": ("chat mid", "chat mid role author text status turn error created"),
     "interactive_senders": ("chat mid", "chat mid bot uid"),
     "claims": ("id", "id chat source domain text version scope"),
-    "recall_requests": ("chat user_mid", "chat user_mid"),
+    "recall_requests": ("chat user_mid", "chat user_mid required eligible_turn"),
     "recall_facts": (
         "chat user_mid ref",
         "chat user_mid ref memory id version domain scope source_chat source_mid text",
@@ -338,9 +338,13 @@ class Replica:
             return
         update = ", ".join(k + "=excluded." + k for k in cols if k not in keys)
         tail = "DO UPDATE SET " + update if update else "DO NOTHING"
+        if bucket == "recall_requests":
+            row = {"required": 0, "eligible_turn": None, **row}
+        elif bucket == "worker_roles":
+            row = {"knowledge": "", **row}
         self.db.execute(
             f"INSERT INTO {bucket}({','.join(cols)}) VALUES({','.join('?' for _ in cols)}) ON CONFLICT({','.join(keys)}) {tail}",
-            [row.get(k, "") if bucket == "worker_roles" and k == "knowledge" else row[k] for k in cols],
+            [row[key] for key in cols],
         )
 
     def apply_graph(self, state, changed):

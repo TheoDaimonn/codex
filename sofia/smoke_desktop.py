@@ -57,23 +57,42 @@ class Fixture(BaseHTTPRequestHandler):
         if payload.get("model") != "gpt-6.2-sol":
             self.send_error(400, "The selected model did not reach the provider")
             return
+        searched = any(
+            item.get("type") == "function_call_output"
+            and item.get("call_id") == "smoke_knowledge"
+            for item in payload["input"]
+        )
+        if searched and "Проверка упаковки" not in json.dumps(
+            payload["input"], ensure_ascii=False
+        ):
+            self.send_error(400, "The model did not receive the graph hit")
+            return
+        response_id = "response_answer" if searched else "response_search"
+        item = (
+            {
+                "type": "message",
+                "id": "msg_fixture",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Я проверила поставку."}],
+            }
+            if searched
+            else {
+                "type": "function_call",
+                "call_id": "smoke_knowledge",
+                "name": "knowledge",
+                "arguments": json.dumps({"operation": "search", "query": "упаковки"}),
+            }
+        )
         events = [
-            {"type": "response.created", "response": {"id": "response_fixture"}},
+            {"type": "response.created", "response": {"id": response_id}},
             {
                 "type": "response.output_item.done",
-                "item": {
-                    "type": "message",
-                    "id": "msg_fixture",
-                    "role": "assistant",
-                    "content": [
-                        {"type": "output_text", "text": "Я проверила поставку."}
-                    ],
-                },
+                "item": item,
             },
             {
                 "type": "response.completed",
                 "response": {
-                    "id": "response_fixture",
+                    "id": response_id,
                     "usage": {"input_tokens": 4, "output_tokens": 5, "total_tokens": 9},
                 },
             },
@@ -137,6 +156,16 @@ def check_interface(url, label, custom_base, channel):
             for name in ("test-provider/model", "test-provider/second"):
                 form.get_by_role("checkbox", name=name, exact=True).check()
             form.get_by_text("Выбрано моделей: 2", exact=True).wait_for()
+            form.get_by_role("button", name="Отменить", exact=True).click()
+            page.locator('[data-page="knowledge"]').click()
+            graph = page.locator("#graph-map")
+            graph.get_by_role("button", name="Проверка упаковки", exact=True).click()
+            page.locator("#graph-results").get_by_role(
+                "heading", name="Проверка упаковки", exact=True
+            ).wait_for()
+            graph.get_by_role("button", name="Развернуть", exact=True).click()
+            page.locator("#graph-expanded[open]").wait_for()
+            page.get_by_role("button", name="Свернуть граф", exact=True).click()
         finally:
             browser.close()
 
@@ -216,13 +245,6 @@ def smoke(binary, browser_channel=None):
                 assert {m["key"]: m["name"] for m in state["composer"]["models"]}.get(
                     sol
                 ) == fixture.sol["display_name"], state["composer"]
-                if browser_channel:
-                    check_interface(
-                        f"http://127.0.0.1:{port}",
-                        fixture.sol["display_name"],
-                        f"http://127.0.0.1:{fixture.server_port}/custom/v1",
-                        browser_channel,
-                    )
                 api("composer", {"chat": chat, "operation": "model", "key": sol})
                 assert api("state")["composer"]["key"] == sol
                 project = root / "Проект Сони"
@@ -239,6 +261,13 @@ def smoke(binary, browser_channel=None):
                         "reason": "Тест пакета",
                     },
                 )
+                if browser_channel:
+                    check_interface(
+                        f"http://127.0.0.1:{port}",
+                        fixture.sol["display_name"],
+                        f"http://127.0.0.1:{fixture.server_port}/custom/v1",
+                        browser_channel,
+                    )
                 api(
                     "send",
                     {"chat": chat, "id": "desktop-smoke", "text": "Проверь поставку"},

@@ -138,6 +138,23 @@ class NativeFixture(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, await r.text())
         return await r.json()
 
+    def memory_searches(self, *searches):
+        requests = iter(searches)
+
+        def reply(_):
+            step = next(requests, None)
+            if step is None:
+                return None
+            tool, query = step
+            return {
+                "type": "function_call",
+                "name": tool,
+                "call_id": f"memory_lookup_{len(self.requests)}",
+                "arguments": json.dumps({"operation": "search", "query": query}),
+            }
+
+        self.model_tool_reply = reply
+
     async def wait_reply(self, n):
         import asyncio
 
@@ -205,8 +222,10 @@ class NativeConversation(NativeFixture):
         await self.start_coordinator()
         self.assertEqual(self.store.current()["thread"], thread)
         self.assertEqual(len(self.store.claims(cid)), 1)
+        self.memory_searches(("session_claims", "Встреча"))
         await self.post("send", {"chat": cid, "id": str(uuid4()), "text": "Ещё раз"})
         final = await self.wait_reply(2)
+        self.assertNotIn("Встреча в среду", json.dumps(self.requests[-2]["input"], ensure_ascii=False))
         self.assertIn(
             "Встреча в среду",
             json.dumps(self.requests[-1]["input"], ensure_ascii=False),
@@ -224,7 +243,7 @@ class NativeConversation(NativeFixture):
             await self.client.get("/api/state", params={"chat": cid})
         ).json()
         self.assertEqual(len(archived["messages"]), 4)
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), 3)
 
     async def test_local_api_rejects_foreign_origin_and_form_posts(self):
         before = self.store.current()["id"]
@@ -383,10 +402,10 @@ class NativeConversation(NativeFixture):
         )
         updates.append(update(8, 20, "/clean"))
         for _ in range(80):
-            if any("не добавляла" in d["text"] for d in deliveries):
+            if any("нет результатов поиска" in d["text"] for d in deliveries):
                 break
             await asyncio.sleep(0.1)
-        self.assertTrue(any("не добавляла" in d["text"] for d in deliveries))
+        self.assertTrue(any("нет результатов поиска" in d["text"] for d in deliveries))
         self.assertNotEqual(self.store.current()["id"], current["active"])
         self.assertTrue(self.store.allowed("333", 10))
         self.assertFalse(any("local-password" in d["text"] for d in deliveries))
@@ -398,6 +417,7 @@ class NativeConversation(NativeFixture):
         await self.post("send", {"chat": cid, "id": "source", "text": "Расписание сменилось"})
         await self.wait_reply(2)
         await self.post("claim", {"operation": "create", "chat": cid, "source": "source", "domain": "расписание", "text": "Расписание теперь по пятницам"})
+        self.memory_searches(("session_claims", "Расписание"))
         await self.post("send", {"chat": cid, "id": "before-reset", "text": "Проверь расписание"})
         await self.wait_reply(3)
         count = len(self.requests)
@@ -411,12 +431,54 @@ class NativeConversation(NativeFixture):
         else:
             self.fail("Codex did not reset its context window")
         self.assertEqual(len(self.requests), count)
+        self.memory_searches(("session_claims", "Расписание"))
         await self.post("send", {"chat": cid, "id": "after-reset", "text": "Напомни расписание"})
         await self.wait_reply(4)
         sent = json.dumps(self.requests[-1]["input"], ensure_ascii=False)
         self.assertIn("Расписание теперь по пятницам", sent)
         self.assertNotIn("PRIVATE_RAW_TRANSCRIPT_SENTINEL", sent)
         self.assertFalse(self.requests[-1].get("previous_response_id"))
+
+    async def test_model_must_search_both_stores_before_answer_and_can_recall_over_eight(self):
+        cid = self.store.current()["id"]
+        await self.post("send", {"chat": cid, "id": "origin", "text": "Проверь Orion"})
+        await self.wait_reply(1)
+        for i in range(10):
+            self.store.claim(cid, "origin", "Orion", f"Orion working evidence {i}")
+        self.store.claim(cid, "origin", "Orion", "Private unrelated scope", scope="/elsewhere")
+        for key in ("one", "two"):
+            await self.post("knowledge", {
+                "operation": "create", "kind": "skill", "domain": "Orion",
+                "title": f"Orion durable evidence {key}", "reason": "Fixture",
+            })
+        self.memory_searches(None, ("session_claims", "Orion"), ("knowledge", "Orion"))
+        await self.post("send", {"chat": cid, "id": "required-search", "text": "Напомни Orion"})
+        result = await self.wait_reply(2)
+        answer = result["messages"][-1]
+        self.assertEqual([m["text"] for m in result["messages"] if m["role"] == "user"], ["Проверь Orion", "Напомни Orion"])
+        self.assertNotIn("Orion working evidence", json.dumps(self.requests[1]["input"]))
+        tool_output = json.dumps(self.requests[-1]["input"])
+        self.assertIn("Orion working evidence 9", tool_output)
+        self.assertIn("Orion durable evidence two", tool_output)
+        self.assertNotIn("Private unrelated scope", tool_output)
+        facts = (await self.post("recall", {"chat": cid, "mid": answer["mid"]}))["facts"]
+        self.assertEqual(sum(f["memory"] == "chat" for f in facts), 10)
+        self.assertGreaterEqual(sum(f["memory"] == "graph" for f in facts), 2)
+        self.assertTrue(any(f["cited"] for f in facts))
+
+        await self.post("send", {"chat": cid, "id": "skip-both", "text": "И ещё"})
+        for _ in range(100):
+            status, error = self.store.db.execute(
+                "SELECT status,error FROM messages WHERE chat=? AND mid='skip-both'", (cid,)
+            ).fetchone()
+            if status == "failed":
+                break
+            await asyncio.sleep(.05)
+        self.assertEqual(status, "failed")
+        self.assertIn("обязательный поиск", error)
+        await self.stop_coordinator()
+        await self.start_coordinator()
+        self.assertEqual(sum(m["role"] == "assistant" for m in self.store.snapshot()["messages"]), 2)
 
     async def test_device_restores_native_history_and_attachments(self):
         from sofia.drive import DeviceSync

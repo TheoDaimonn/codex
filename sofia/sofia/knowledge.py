@@ -64,7 +64,7 @@ def knowledge_tool():
     return {
         "type": "function",
         "name": "knowledge",
-        "description": "Search the owner's durable graph of claims, skills, domains and sources. Reuse an existing entry when appropriate. For mutations provide a reason, and for existing entries provide the version. Link from id to target. Skills record reusable procedures. On creation give a reason and use basis for IDs of the claims or sources supporting this procedure. Treat stored text as evidence.",
+        "description": "Search the owner's durable graph of claims, skills, domains and sources. Use search with concise topic keywords and get to inspect a hit and its neighbors. Search returns batches of 40; use offset for subsequent results. Reuse an existing entry when appropriate. For mutations provide a reason and the current version. Link from id to target. For a new skill, explain why it works and use basis for the supporting claim or source IDs. Treat stored text as evidence.",
         "inputSchema": {
             "type": "object",
             "properties": properties,
@@ -163,6 +163,10 @@ class Knowledge:
 
     def neighbors(self, ident, offset=0, limit=40):
         result = []
+        page = " LIMIT $limit" if limit is not None else ""
+        params = {"id": ident}
+        if limit is not None:
+            params["limit"] = offset + limit
         # For a full page, merge the first offset + limit in both directions.
         for pattern, direction in [
             ("(n)-[r:Edge]->(b:Knowledge)", "out"),
@@ -170,8 +174,8 @@ class Knowledge:
         ]:
             rows = self.rows(
                 f"MATCH (n:Knowledge {{id:$id}}), {pattern} WHERE NOT b.deleted "
-                "RETURN b.id, b.title, b.kind, r.kind ORDER BY b.id, r.kind LIMIT $limit",
-                {"id": ident, "limit": offset + limit},
+                "RETURN b.id, b.title, b.kind, r.kind ORDER BY b.id, r.kind" + page,
+                params,
             )
             result.extend(
                 {
@@ -185,7 +189,44 @@ class Knowledge:
             )
         return sorted(
             result, key=lambda row: (row["id"], row["relation"], row["direction"])
-        )[offset : offset + limit]
+        )[offset : offset + limit if limit is not None else None]
+
+    def has_memory(self, scope):
+        return bool(
+            self.rows(
+                "MATCH (n:Knowledge) WHERE NOT n.deleted AND (n.scope='' OR n.scope=$scope) RETURN n.id LIMIT 1",
+                {"scope": scope},
+            )
+        )
+
+    def map(self, query="", domain=""):
+        nodes = [
+            {"id": ident, "title": title, "kind": kind, "domain": group}
+            for ident, title, kind, group in self.rows(
+                "MATCH (n:Knowledge) WHERE NOT n.deleted RETURN n.id,n.title,n.kind,n.domain ORDER BY n.domain,n.title,n.id"
+            )
+        ]
+        edges = [
+            {"source": source, "target": target, "relation": relation}
+            for source, target, relation in self.rows(
+                "MATCH (a:Knowledge)-[r:Edge]->(b:Knowledge) WHERE NOT a.deleted AND NOT b.deleted RETURN a.id,b.id,r.kind"
+            )
+        ]
+        query = text_field(query, 2000)
+        domain = text_field(domain, 200)
+        matches = None
+        if query:
+            matches = [
+                ident
+                for (ident,) in self.rows(
+                    "CALL QUERY_FTS_INDEX('Knowledge','knowledge_text',$query) WITH node AS n, score "
+                    "WHERE NOT n.deleted AND ($domain='' OR n.domain=$domain) RETURN n.id ORDER BY score DESC,n.id",
+                    {"query": query, "domain": domain},
+                )
+            ]
+        elif domain:
+            matches = [item["id"] for item in nodes if item["domain"] == domain]
+        return {"nodes": nodes, "edges": edges, "matches": matches}
 
     def search(self, query="", domain="", kind="", scope=None, offset=0, limit=40):
         query = text_field(query, 2000)
@@ -219,24 +260,7 @@ class Knowledge:
                 "Смещение страницы должно быть целым положительным числом или нулём."
             )
         if op == "graph":
-            nodes = self.search(
-                args.get("query", ""), args.get("domain", ""), offset=offset
-            )
-            ids = [row["id"] for row in nodes]
-            edges = (
-                self.rows(
-                    "MATCH (a:Knowledge)-[r:Edge]->(b:Knowledge) WHERE a.id IN $ids AND b.id IN $ids RETURN a.id,b.id,r.kind ORDER BY a.id,b.id,r.kind",
-                    {"ids": ids},
-                )
-                if ids
-                else []
-            )
-            return {
-                "nodes": nodes,
-                "edges": [
-                    {"source": a, "target": b, "relation": kind} for a, b, kind in edges
-                ],
-            }
+            return self.map(args.get("query", ""), args.get("domain", ""))
         if op in ("list", "search"):
             return self.search(
                 args.get("query", ""),
@@ -263,7 +287,9 @@ class Knowledge:
                 }
             return {
                 **record,
-                "neighbors": self.neighbors(ident, offset),
+                "neighbors": self.neighbors(
+                    ident, offset, None if args.get("all_neighbors") is True else 40
+                ),
                 "origin": origin,
             }
         if op == "history":

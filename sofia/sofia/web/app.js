@@ -559,7 +559,7 @@ async function showRecall(message) {
     );
   else if (!response.facts.length)
     contents.append(
-      node("p", "Я не добавляла факты из памяти к этому запросу."),
+      node("p", "Для этого ответа нет результатов поиска в памяти."),
     );
   for (const fact of response.facts) {
     const card = node("section", undefined, "card");

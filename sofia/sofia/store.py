@@ -81,6 +81,11 @@ class Store:
                 self.db.execute(
                     "ALTER TABLE claims ADD COLUMN scope TEXT NOT NULL DEFAULT ''"
                 )
+            recall_columns = {r[1] for r in self.db.execute("PRAGMA table_info(recall_requests)")}
+            if "required" not in recall_columns:
+                self.db.execute("ALTER TABLE recall_requests ADD COLUMN required INTEGER NOT NULL DEFAULT 0")
+            if "eligible_turn" not in recall_columns:
+                self.db.execute("ALTER TABLE recall_requests ADD COLUMN eligible_turn TEXT")
             self.db.execute(
                 "UPDATE deliveries SET status='uncertain' WHERE status='sending'"
             )
@@ -340,19 +345,36 @@ class Store:
             if inserted.rowcount and self.current()["id"] == chat["id"]:
                 self._broadcast(text, answer_seq=inserted.lastrowid)
 
-    def remember_request(self, chat, user_mid, packets):
+    def begin_recall(self, chat, user_mid, required):
         with self.db:
             self._require_active(chat)
             self.db.execute(
-                "INSERT OR IGNORE INTO recall_requests VALUES(?,?)", (chat, user_mid)
+                """INSERT INTO recall_requests(chat,user_mid,required) VALUES(?,?,?)
+                ON CONFLICT(chat,user_mid) DO UPDATE SET required=excluded.required,eligible_turn=NULL""",
+                (chat, user_mid, required),
             )
             self.db.execute(
                 "DELETE FROM recall_facts WHERE chat=? AND user_mid=?", (chat, user_mid)
             )
-            for p in packets:
+
+    def recall_verified(self, chat, user_mid, turn):
+        row = self.db.execute(
+            "SELECT required,eligible_turn FROM recall_requests WHERE chat=? AND user_mid=?",
+            (chat, user_mid),
+        ).fetchone()
+        return row is None or not row["required"] or row["eligible_turn"] == turn
+
+    def remember_search(self, chat, user_mid, packets, *, verified_turn=None):
+        with self.db:
+            self._require_active(chat)
+            self.db.executemany(
+                """INSERT OR IGNORE INTO recall_facts VALUES(:chat,:user_mid,:ref,:memory,:id,:version,:domain,:scope,:source_chat,:source_mid,:text)""",
+                ({**p, "chat": chat, "user_mid": user_mid} for p in packets),
+            )
+            if verified_turn:
                 self.db.execute(
-                    """INSERT INTO recall_facts VALUES(:chat,:user_mid,:ref,:memory,:id,:version,:domain,:scope,:source_chat,:source_mid,:text)""",
-                    {**p, "chat": chat, "user_mid": user_mid},
+                    "UPDATE recall_requests SET eligible_turn=? WHERE chat=? AND user_mid=?",
+                    (verified_turn, chat, user_mid),
                 )
 
     def recalled(self, chat, mid):
@@ -466,7 +488,7 @@ class Store:
                                 "Для этого ответа состав контекста не записывался."
                             )
                         elif not recall["facts"]:
-                            message = "Я не добавляла факты из памяти к этому запросу."
+                            message = "Для этого ответа нет результатов поиска в памяти."
                         else:
                             lines = []
                             for fact in recall["facts"]:
