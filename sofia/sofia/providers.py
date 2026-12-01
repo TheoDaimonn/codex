@@ -3,8 +3,10 @@
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 import time
+from contextlib import AsyncExitStack
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -18,6 +20,35 @@ from .antigravity import GoogleSubscription
 OPENAI_PROTOCOLS = ("responses", "chat")
 MODEL_ID_LIMIT = 163
 CATALOG_LIMIT = 2 * 1024 * 1024
+ERROR_LIMIT = 16 * 1024
+
+
+async def upstream_error(response, key):
+    try:
+        async with asyncio.timeout(3):
+            try:
+                body = await response.content.readexactly(ERROR_LIMIT)
+            except asyncio.IncompleteReadError as exc:
+                body = exc.partial
+        data = json.loads(body)
+    except (ValueError, RecursionError, aiohttp.ClientError, TimeoutError):
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    error = data.get("error", data)
+    if isinstance(error, str):
+        error = {"message": error}
+    if not isinstance(error, dict):
+        return "", ""
+    code = error.get("code") or error.get("type") or error.get("status")
+    message = error.get("message") or error.get("detail") or error.get("title")
+    if not isinstance(message, str):
+        message = ""
+    if key:
+        message = message.replace(key, "[ключ скрыт]")
+    message = re.sub(r"(?i)\bbearer\s+[^\s,;]+", "Bearer [ключ скрыт]", message)
+    message = " ".join(message.split())[:400]
+    return code if isinstance(code, str) else "", message
 
 
 def profile_field(data, name, limit):
@@ -65,6 +96,7 @@ class Providers:
         self.endpoint = None
         self.path = "/" + secrets.token_urlsafe(32) + "/v1"
         self.last_usage = {}
+        self.chat_fallback = {}
 
     async def open(self, models_mcp=None):
         self.http = aiohttp.ClientSession(
@@ -387,6 +419,7 @@ class Providers:
             raise
         for removed in by_model.values():
             self.last_usage.pop(removed["id"], None)
+            self.chat_fallback.pop(removed["id"], None)
         for secret in {row["secret"] for row in old_rows} - {reference}:
             await self.release_key(secret)
         return {"models": saved}
@@ -471,6 +504,7 @@ class Providers:
                 )
         for member in members:
             self.last_usage.pop(member["id"], None)
+            self.chat_fallback.pop(member["id"], None)
         for secret in {member["secret"] for member in members}:
             await self.release_key(secret)
 
@@ -566,6 +600,27 @@ class Providers:
                 },
             )
 
+    def upstream_request(self, kind, base, model, payload):
+        if kind == "responses":
+            return base + "/responses", {**payload, "model": model}, {}
+        tools = functions(payload)
+        chat = chat_request(payload, model, tools)
+        if kind == "chat":
+            return base + "/chat/completions", chat, tools
+
+        def signature(key):
+            row = self.db.execute(
+                "SELECT signature FROM gemini_signatures WHERE call_id=?", (key,)
+            ).fetchone()
+            return row[0] if row else None
+
+        name = quote(model.removeprefix("models/"), safe="")
+        return (
+            base + "/models/" + name + ":streamGenerateContent?alt=sse",
+            gemini_request(chat, tools, signature),
+            tools,
+        )
+
     async def forward(self, request):
         try:
             payload = await request.json()
@@ -583,44 +638,41 @@ class Providers:
             headers["x-goog-api-key"] = key
         elif key:
             headers["Authorization"] = "Bearer " + key
+        kind = row["kind"]
+        revision = (row["base"], model, row["version"])
+        if kind == "responses" and self.chat_fallback.get(ident) == revision:
+            kind = "chat"
         try:
-            if row["kind"] == "responses":
-                upstream = {**payload, "model": model}
-                url = row["base"] + "/responses"
-            else:
-                tools = functions(payload)
-                chat = chat_request(payload, model, tools)
-                if row["kind"] == "gemini":
-
-                    def signature(key):
-                        r = self.db.execute(
-                            "SELECT signature FROM gemini_signatures WHERE call_id=?",
-                            (key,),
-                        ).fetchone()
-                        return r[0] if r else None
-
-                    upstream = gemini_request(chat, tools, signature)
-                    url = (
-                        row["base"]
-                        + "/models/"
-                        + quote(model.removeprefix("models/"), safe="")
-                        + ":streamGenerateContent?alt=sse"
+            async with AsyncExitStack() as stack:
+                tried_responses = kind == "responses"
+                while True:
+                    url, upstream, tools = self.upstream_request(
+                        kind, row["base"], model, payload
                     )
-                else:
-                    upstream = chat
-                    url = row["base"] + "/chat/completions"
-            async with self.http.post(
-                url, headers=headers, json=upstream, allow_redirects=False
-            ) as response:
-                self.observe(row, response.headers, response.status)
-                if response.status != 200:
+                    response = await stack.enter_async_context(
+                        self.http.post(
+                            url, headers=headers, json=upstream, allow_redirects=False
+                        )
+                    )
+                    self.observe(row, response.headers, response.status)
+                    if response.status == 200:
+                        if tried_responses and kind == "chat":
+                            self.chat_fallback[ident] = revision
+                        break
+                    code, reason = await upstream_error(response, key)
+                    if (
+                        kind == "responses"
+                        and response.status == 400
+                        and code == "model_operation_not_supported"
+                    ):
+                        response.release()
+                        kind = "chat"
+                        continue
+                    message = f"{row['label']}: HTTP {response.status} · {kind}"
+                    if reason:
+                        message += " · " + reason
                     return web.json_response(
-                        {
-                            "error": {
-                                "message": f"{row['label']}: HTTP {response.status}",
-                                "type": "provider_error",
-                            }
-                        },
+                        {"error": {"message": message, "type": "provider_error"}},
                         status=response.status if response.status >= 400 else 502,
                     )
                 stream = web.StreamResponse(
@@ -630,7 +682,7 @@ class Providers:
                     }
                 )
                 await stream.prepare(request)
-                if row["kind"] == "responses":
+                if kind == "responses":
                     async for part in response.content.iter_any():
                         await stream.write(part)
                 else:
@@ -653,7 +705,7 @@ class Providers:
                     )
                     try:
                         async for raw in sse(response.content):
-                            for event in translated.chunk(row["kind"], raw):
+                            for event in translated.chunk(kind, raw):
                                 await emit(event)
                         finished = translated.finish()
                         with self.db:

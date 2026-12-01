@@ -23,15 +23,6 @@ async function profilesList() {
   el("google-subscription").disabled = !google_cli || googleConnecting;
   const sheet = el("profile-list");
   sheet.replaceChildren();
-  const pick = async (id) => {
-    await profileCall("select", { id });
-    await profilesList();
-  };
-  sheet.append(
-    graphButton(active ? "Использовать Codex в чате" : "✓ Codex в чате", () =>
-      pick(""),
-    ),
-  );
   const connections = new Map();
   for (const profile of profiles) {
     const id = profile.connection || profile.id;
@@ -47,11 +38,19 @@ async function profilesList() {
       node("h2", p.label),
       node(
         "p",
-        providerTypes[p.kind] +
-          " · " +
-          (members.length > 1 ? `Моделей: ${members.length}` : p.model),
+        providerTypes[p.kind] + (members.length === 1 ? " · " + p.model : ""),
       ),
     );
+    if (members.length > 1) {
+      const models = node("details", undefined, "connection-models");
+      const list = node("ul");
+      for (const member of [...members].sort((a, b) =>
+        a.model.localeCompare(b.model),
+      ))
+        list.append(node("li", member.model));
+      models.append(node("summary", "Моделей: " + members.length), list);
+      row.append(models);
+    }
     if (p.pending) {
       row.append(node("p", "Ожидает настройки доступа"));
       actions.append(
@@ -59,30 +58,12 @@ async function profilesList() {
           editProvider(p, members, event.currentTarget),
         ),
       );
-    } else {
-      const chooser = node("select");
-      for (const member of members)
-        chooser.add(new Option(member.model, member.id));
-      chooser.value = current.id;
-      const choose = graphButton("Использовать в чате", () =>
-        pick(chooser.value),
+    } else if (p.kind !== "antigravity") {
+      actions.append(
+        button("Изменить", (event) =>
+          editProvider(p, members, event.currentTarget),
+        ),
       );
-      chooser.onchange = () => {
-        choose.textContent =
-          chooser.value === active
-            ? "✓ Используется в чате"
-            : "Использовать в чате";
-        choose.disabled = chooser.value === active;
-      };
-      chooser.onchange();
-      if (members.length > 1) actions.append(labeled("Модель", chooser));
-      actions.append(choose);
-      if (p.kind !== "antigravity")
-        actions.append(
-          button("Изменить", (event) =>
-            editProvider(p, members, event.currentTarget),
-          ),
-        );
     }
     actions.append(
       graphButton("Удалить подключение", async () => {

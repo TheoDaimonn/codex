@@ -176,6 +176,37 @@ class NativeFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class NativeConversation(NativeFixture):
+    async def test_switching_history_preserves_chat_memory_and_native_context(self):
+        first = self.store.current()["id"]
+        await self.post("send", {"chat": first, "id": "first", "text": "Remember the violet envelope"})
+        await self.wait_reply(1)
+        thread = self.store.current()["thread"]
+        project = self.store.project(first)
+        fact = self.store.claim(first, "first", "Envelope", "Use the violet envelope")
+        second = (await self.post("chat", {"operation": "new", "active": first}))["chat"]
+        self.assertNotEqual(second, first)
+        self.assertIsNone(self.store.project(second))
+        self.assertEqual(self.store.claims(first), [fact])
+        await self.post("send", {"chat": second, "id": "second", "text": "THIS_OTHER_CONVERSATION"})
+        await self.wait_reply(1)
+        self.assertEqual(
+            (await self.post("chat", {"operation": "open", "active": second, "chat": first}))["chat"],
+            first,
+        )
+        self.assertEqual(self.store.current()["thread"], thread)
+        self.assertEqual(self.store.project(first), project)
+        self.memory_searches(("session_claims", "Envelope"))
+        await self.post("send", {"chat": first, "id": "continue", "text": "Продолжай про конверт"})
+        resumed = await self.wait_reply(2)
+        self.assertEqual(len(resumed["messages"]), 4)
+        sent = json.dumps(self.requests[-1]["input"], ensure_ascii=False)
+        self.assertIn("Remember the violet envelope", sent)
+        self.assertIn("Use the violet envelope", sent)
+        self.assertNotIn("THIS_OTHER_CONVERSATION", sent)
+        await self.post("chat", {"operation": "open", "active": first, "chat": second})
+        self.assertEqual(self.store.current()["id"], second)
+        self.assertEqual(len(self.store.snapshot()["messages"]), 2)
+
     async def test_workspace_changes_existing_native_thread(self):
         from sofia.workspace import initial_workspace
 
@@ -244,6 +275,12 @@ class NativeConversation(NativeFixture):
         ).json()
         self.assertEqual(len(archived["messages"]), 4)
         self.assertEqual(len(self.requests), 3)
+        new_chat = self.store.current()["id"]
+        await self.post("chat", {"operation": "open", "active": new_chat, "chat": cid})
+        self.assertEqual(self.store.current()["thread"], thread)
+        self.assertEqual(self.store.claims(cid), [])
+        await self.post("send", {"chat": cid, "id": "after-archive", "text": "Продолжай старую беседу"})
+        self.assertEqual(len((await self.wait_reply(3))["messages"]), 6)
 
     async def test_local_api_rejects_foreign_origin_and_form_posts(self):
         before = self.store.current()["id"]

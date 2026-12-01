@@ -197,6 +197,16 @@ class DeviceTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(
             len(a.replica.conflicts()) + len(b.replica.conflicts()), 2
         )
+        parked = a.store.switch_chat(chat)
+        self.assertEqual(a.replica.export()["format"], 2)
+        await a.sync()
+        await b.sync()
+        self.assertEqual(b.store.current()["id"], parked)
+        self.assertEqual(b.store.claims(chat)[0]["source"], "msg-1")
+        a.store.switch_chat(parked, target=chat)
+        await a.sync()
+        await b.sync()
+        self.assertEqual(b.store.current()["id"], chat)
         a.store.clean(chat)
         await a.sync()
         await b.sync()

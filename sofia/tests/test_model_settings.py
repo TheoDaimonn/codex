@@ -31,6 +31,85 @@ class ProfileAccess(unittest.IsolatedAsyncioTestCase):
         host.chat_models = ChatModels(host)
         self.models = ModelSettings(host)
 
+    async def test_responses_falls_back_only_when_operations_are_unsupported(self):
+        requests = []
+        key = "fixture-secret"
+
+        async def responses(request):
+            payload = await request.json()
+            requests.append(("responses", payload["model"]))
+            if payload["model"] == "chat-only":
+                error = {
+                    "code": "model_operation_not_supported",
+                    "message": "Responses unavailable",
+                }
+            else:
+                error = {
+                    "code": "invalid_request",
+                    "message": f"Invalid tool schema for Bearer {key}",
+                }
+            return web.json_response({"error": error}, status=400)
+
+        async def chat(request):
+            payload = await request.json()
+            requests.append(("chat", payload["model"]))
+            self.assertEqual(request.headers["Authorization"], "Bearer " + key)
+            self.assertEqual(
+                payload["messages"][-1], {"role": "user", "content": "Hello"}
+            )
+            chunk = {
+                "choices": [
+                    {"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}
+                ]
+            }
+            return web.Response(text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+        app = web.Application()
+        app.router.add_post("/v1/responses", responses)
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            data = {
+                "kind": "responses",
+                "base": str(server.make_url("/v1")),
+                "label": "fixture",
+                "key": key,
+                "models": ["chat-only", "invalid"],
+            }
+            rows = (await self.providers.save(data))["models"]
+            await self.providers.open()
+            self.addAsyncCleanup(self.providers.close)
+            async with ClientSession() as client:
+
+                async def post(model):
+                    return await client.post(
+                        self.providers.endpoint + "/responses",
+                        json={
+                            "model": self.providers.alias(rows[model]["id"], model),
+                            "input": [
+                                {"type": "message", "role": "user", "content": "Hello"}
+                            ],
+                        },
+                    )
+
+                for _ in range(2):
+                    async with await post("chat-only") as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertIn("response.completed", await response.text())
+                async with await post("invalid") as response:
+                    self.assertEqual(response.status, 400)
+                    text = await response.text()
+                    self.assertIn("Invalid tool schema", text)
+                    self.assertNotIn(key, text)
+        self.assertEqual(
+            requests,
+            [
+                ("responses", "chat-only"),
+                ("chat", "chat-only"),
+                ("chat", "chat-only"),
+                ("responses", "invalid"),
+            ],
+        )
+
     async def test_reuse_is_bound_to_source_and_survives_key_rotation(self):
         requests = []
 

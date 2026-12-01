@@ -197,6 +197,27 @@ def application(coordinator, bot):
                 raise RpcError("Нет подключения к Codex app-server")
             store.enqueue(data["chat"], data["id"], "Вы", data["text"], local_owner=True)
             coordinator.wake()
+        elif op == "chat":
+            expected = data.get("active")
+            if not isinstance(expected, str) or not expected:
+                raise ValueError("Укажи текущую беседу.")
+            command = data.get("operation")
+            if command == "open":
+                target = data.get("chat")
+                if not isinstance(target, str) or not target:
+                    raise ValueError("Укажи беседу, которую нужно открыть.")
+                chat = await coordinator.switch_chat(expected, target=target)
+            elif command == "new":
+                mode = data.get("mode", "root")
+                if mode not in ("root", "project"):
+                    raise ValueError("Неизвестный режим беседы.")
+                project = store.project(expected) if mode == "project" else None
+                if mode == "project" and not project:
+                    raise ValueError("У текущей беседы нет проекта.")
+                chat = await coordinator.switch_chat(expected, project=project)
+            else:
+                raise ValueError("Неизвестное действие с беседой.")
+            return web.json_response({"chat": chat})
         elif op in ("workers", "goal"):
             cid = data.get("chat") or store.current()["id"]
             action_name = data.get("operation")

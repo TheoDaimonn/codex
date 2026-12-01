@@ -155,6 +155,34 @@ function message(m) {
   }
   return block;
 }
+const drafts = new Map();
+let composerChat,
+  changingChat = false;
+
+async function openConversation(id) {
+  if (!state || changingChat) return;
+  const active = state.active;
+  selected = id === active ? null : id;
+  editing = null;
+  el("claim-form").hidden = true;
+  changingChat = true;
+  selectPage("chat");
+  try {
+    if (id !== active && state.coordinator) {
+      await request("chat", { operation: "open", active, chat: id });
+      selected = null;
+    }
+  } catch (e) {
+    notice(e.message);
+  } finally {
+    changingChat = false;
+    await refresh();
+  }
+}
+
+el("resume-chat-action").onclick = () =>
+  openConversation(state.selected).catch((e) => notice(e.message));
+
 function render() {
   if (!state) return;
   el("about-product").textContent = "sofia · " + state.version;
@@ -177,13 +205,10 @@ function render() {
   el("dot").classList.toggle("online", state.online);
   el("chats").replaceChildren(
     ...state.chats.map((c) => {
-      const b = button(c.title, () => {
-        selected = c.id === state.active ? null : c.id;
-        editing = null;
-        el("claim-form").hidden = true;
-        selectPage("chat");
-        refresh().catch((e) => notice(e.message));
-      });
+      const b = button(c.title, () =>
+        openConversation(c.id).catch((e) => notice(e.message)),
+      );
+      b.disabled = changingChat;
       b.title = c.title;
       b.classList.toggle("current", c.id === state.selected);
       const wrap = node("div", undefined, "chat-entry");
@@ -213,6 +238,12 @@ function render() {
     }),
   );
   if (page === "chat") {
+    if (composerChat !== state.selected) {
+      if (composerChat) drafts.set(composerChat, el("input").value);
+      composerChat = state.selected;
+      el("input").value = drafts.get(composerChat) || "";
+      el("input").dispatchEvent(new Event("input"));
+    }
     const list = el("messages"),
       atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     const rows = [];
@@ -257,7 +288,13 @@ function render() {
     list.replaceChildren(...rows);
     if (atEnd) list.scrollTop = list.scrollHeight;
     el("composer").hidden = !live;
-    el("send").disabled = !state.online || !el("input").value.trim();
+    el("resume-chat").hidden = live;
+    el("resume-chat-action").disabled = changingChat || !state.coordinator;
+    el("resume-chat-hint").textContent = state.coordinator
+      ? "Сделай эту беседу активной, чтобы продолжить переписку."
+      : "Активную беседу можно сменить на устройстве координатора.";
+    el("send").disabled =
+      changingChat || !state.online || !el("input").value.trim();
     el("approvals").replaceChildren(
       ...state.approvals.map((a) => {
         const wrap = node("div", undefined, "card");
@@ -305,8 +342,8 @@ function render() {
       rows.push(
         emptyState(
           "layers",
-          live ? "Память пока пуста" : "Рабочая память очищена",
-          live
+          live || chat.parked ? "Память пока пуста" : "Рабочая память очищена",
+          live || chat.parked
             ? "Здесь появятся факты из сообщений этой беседы."
             : "Переписку можно открыть в истории.",
         ),
@@ -400,7 +437,8 @@ let pendingSend;
 el("composer").onsubmit = async (e) => {
   e.preventDefault();
   const text = el("input").value.trim();
-  if (!text || !state || state.selected !== state.active) return;
+  if (!text || !state || changingChat || state.selected !== state.active)
+    return;
   if (["/connect", "/models"].includes(text)) {
     el("input").value = "";
     el("input").dispatchEvent(new Event("input"));
@@ -420,15 +458,18 @@ el("composer").onsubmit = async (e) => {
   el("send").disabled = true;
   try {
     await action("send", sent);
-    if (el("input").value.trim() === text) {
+    if (composerChat === sent.chat && el("input").value.trim() === text) {
       el("input").value = "";
       el("input").dispatchEvent(new Event("input"));
+    } else if (drafts.get(sent.chat)?.trim() === text) {
+      drafts.delete(sent.chat);
     }
-    pendingSend = null;
+    if (pendingSend === sent) pendingSend = null;
   } catch (err) {
     notice(err.message);
   } finally {
-    el("send").disabled = !state.online || !el("input").value.trim();
+    el("send").disabled =
+      changingChat || !state.online || !el("input").value.trim();
   }
 };
 el("input").onkeydown = (e) => {
@@ -449,7 +490,11 @@ el("new").onclick = () => {
 el("confirm").onclose = async () => {
   if (el("confirm").returnValue !== "ok" || !state) return;
   try {
-    await request("clean", { chat: state.active, mode: el("new-mode").value });
+    await request("chat", {
+      operation: "new",
+      active: state.active,
+      mode: el("new-mode").value,
+    });
     selected = null;
     el("claim-form").hidden = true;
     selectPage("chat");

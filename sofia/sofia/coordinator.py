@@ -190,6 +190,7 @@ class Coordinator:
             activity=self.activity.for_chat(chat),
             revision=self.revision,
             online=self.connected,
+            coordinator=self.store.is_coordinator(),
             claims=self.store.claims(chat),
             stream=[row for row in self.deltas.values() if row["chat"] == chat],
             approvals=[
@@ -197,6 +198,32 @@ class Coordinator:
             ],
         )
         return result
+
+    async def switch_chat(self, expected, *, target=None, project=None):
+        if not self.store.is_coordinator():
+            raise ValueError("Активную беседу можно сменить на устройстве координатора.")
+        self.store._require_active(expected)
+        if target == expected:
+            return target
+        old = self.store.current()
+        if old["thread"] in self.loaded and self.connected:
+            params = {"threadId": old["thread"]}
+            native = await self.rpc.call("thread/read", params)
+            if native["thread"].get("status", {}).get("type") == "active":
+                raise ValueError("Подожди завершения текущего ответа, чтобы сменить беседу.")
+            goal = (await self.rpc.call("thread/goal/get", params)).get("goal")
+            if goal and goal["status"] == "active":
+                raise ValueError("Приостанови текущую цель, чтобы сменить беседу.")
+        if self.current or self.store.db.execute(
+            "SELECT 1 FROM work_runs WHERE chat=? AND status IN ('active','starting') LIMIT 1",
+            (expected,),
+        ).fetchone():
+            raise ValueError("Подожди завершения текущего поручения, чтобы сменить беседу.")
+        if not self.store.is_coordinator():
+            raise ValueError("Активную беседу можно сменить на устройстве координатора.")
+        chat = self.store.switch_chat(expected, target=target, project=project)
+        self.wake()
+        return chat
 
     def _record_turn(self, chat, turn):
         items = turn.get("items", [])

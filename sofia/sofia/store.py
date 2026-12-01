@@ -81,6 +81,8 @@ class Store:
                 self.db.execute(
                     "ALTER TABLE claims ADD COLUMN scope TEXT NOT NULL DEFAULT ''"
                 )
+            if "parked" not in {r[1] for r in self.db.execute("PRAGMA table_info(chats)")}:
+                self.db.execute("ALTER TABLE chats ADD COLUMN parked INTEGER NOT NULL DEFAULT 0")
             recall_columns = {r[1] for r in self.db.execute("PRAGMA table_info(recall_requests)")}
             if "required" not in recall_columns:
                 self.db.execute("ALTER TABLE recall_requests ADD COLUMN required INTEGER NOT NULL DEFAULT 0")
@@ -138,14 +140,14 @@ class Store:
     def _new_chat(self):
         cid = str(uuid4())
         self.db.execute(
-            "INSERT INTO chats VALUES(?,NULL,'Новая беседа',?,NULL)", (cid, time.time())
+            "INSERT INTO chats(id,title,created) VALUES(?,'Новая беседа',?)", (cid, time.time())
         )
         return cid
 
     def _rotate(self):
         cid = self.current()["id"]
         self.schedules.expire_chat(cid)
-        self.db.execute("UPDATE chats SET closed=? WHERE id=?", (time.time(), cid))
+        self.db.execute("UPDATE chats SET closed=?,parked=0 WHERE id=?", (time.time(), cid))
         self.db.execute("DELETE FROM claims WHERE chat=?", (cid,))
         self.db.execute(
             "UPDATE recall_facts SET text=NULL WHERE chat=? AND memory='chat'", (cid,)
@@ -173,6 +175,28 @@ class Store:
             self.bind_project(cid, project)
             return cid
 
+    def switch_chat(self, expected, *, target=None, project=None):
+        with self.db:
+            self._require_active(expected)
+            if target == expected:
+                return target
+            if target and not self.db.execute(
+                "SELECT 1 FROM chats WHERE id=? AND id NOT IN (SELECT id FROM erased_chats)",
+                (target,),
+            ).fetchone():
+                raise KeyError(target)
+            self.db.execute(
+                "UPDATE chats SET closed=?,parked=1 WHERE id=?", (time.time(), expected)
+            )
+            if target:
+                self.db.execute(
+                    "UPDATE chats SET closed=NULL,parked=0 WHERE id=?", (target,)
+                )
+                return target
+            cid = self._new_chat()
+            self.bind_project(cid, project)
+            return cid
+
     def erase_chat(self, cid):
         if not self.db.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone():
             raise KeyError(cid)
@@ -196,7 +220,7 @@ class Store:
         for table in ("chat_activity", "deliveries", "recall_facts", "recall_requests", "claims", "interactive_senders", "messages",
                       "native_thread_ids", "native_rollouts", "work_runs", "work_groups", "chat_projects", "schedules"):
             self.db.execute(f"DELETE FROM {table} WHERE chat=?", (cid,))
-        self.db.execute("UPDATE chats SET thread=NULL,title='',closed=COALESCE(closed,created) WHERE id=?", (cid,))
+        self.db.execute("UPDATE chats SET thread=NULL,title='',closed=COALESCE(closed,created),parked=0 WHERE id=?", (cid,))
 
     def _require_active(self, cid):
         if self.current()["id"] != cid:

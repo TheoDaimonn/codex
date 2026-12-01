@@ -293,7 +293,9 @@ class Schedules:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             jobs = self.db.execute(
-                "SELECT * FROM schedules WHERE state='active' AND due<=? ORDER BY due,id LIMIT 100",
+                """SELECT s.* FROM schedules s LEFT JOIN chats c ON c.id=s.chat
+                WHERE s.state='active' AND s.due<=? AND COALESCE(c.parked,0)=0
+                ORDER BY s.due,s.id LIMIT 100""",
                 (now,),
             ).fetchall()
             for job in jobs:

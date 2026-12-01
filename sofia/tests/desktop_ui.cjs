@@ -314,19 +314,23 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await shot("provider-editor");
     await button("Сохранить", form).click();
     await page.getByRole("heading", { name: "Тестовый сервер" }).waitFor();
-    await page
-      .getByText("OpenAI Responses · Моделей: 2", { exact: true })
-      .waitFor();
     const connection = page
       .locator("#profile-list .card")
       .filter({ hasText: "Тестовый сервер" });
+    await connection.getByText("OpenAI Responses", { exact: true }).waitFor();
+    await connection.getByText("Моделей: 2", { exact: true }).click();
     await connection
-      .getByLabel("Модель", { exact: true })
-      .selectOption({ label: "fixture-alternative" });
-    await button("Использовать в чате", connection).click();
-    await button("✓ Используется в чате", connection).waitFor();
+      .getByText("fixture-alternative", { exact: true })
+      .waitFor();
+    assert.equal(await connection.locator("select").count(), 0);
+    assert.equal(await button("Использовать в чате", connection).count(), 0);
     await shot("settings");
     await nav("chat");
+    await button("Выбрать модель").click();
+    await page
+      .locator("#composer-options button")
+      .filter({ hasText: "fixture-alternative" })
+      .click();
     await page
       .locator("#model-name")
       .getByText("fixture-alternative", { exact: true })
@@ -334,12 +338,12 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await button("Выбрать модель").click();
     await page
       .locator("#composer-options button")
-      .filter({ hasText: "fixture-alternative" })
-      .waitFor();
-    await page
-      .locator("#composer-options button")
       .filter({ hasText: "fixture-model" })
       .click();
+    await page
+      .locator("#model-name")
+      .getByText("fixture-model", { exact: true })
+      .waitFor();
     await button("Уровень рассуждений").click();
     await page
       .getByText("Подключение само задаёт уровень рассуждений.")
@@ -388,14 +392,10 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await button("Сохранить", form).click();
     await form.waitFor({ state: "hidden" });
     await card
-      .locator("select option")
-      .filter({ hasText: "manual/custom-model" })
+      .getByText("manual/custom-model", { exact: true })
       .waitFor({ state: "attached" });
     assert.equal(
-      await card
-        .locator("select option")
-        .filter({ hasText: "fixture-alternative" })
-        .count(),
+      await card.getByText("fixture-alternative", { exact: true }).count(),
       0,
     );
     await nav("chat");
@@ -420,6 +420,10 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
       .locator("#composer-options button")
       .filter({ hasText: "Gemini fixture" })
       .click();
+    await page
+      .locator("#model-name")
+      .getByText("Gemini fixture", { exact: true })
+      .waitFor();
     await button("Уровень рассуждений").click();
     await page
       .locator("#composer-options button")
@@ -494,11 +498,34 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await page.locator("#team-profiles").getByText("Аналитик").waitFor();
     await page.locator("#team-runs").getByText("Уточни расписание").waitFor();
     await nav("chat");
+    const history = page.locator("#chats");
+    const originalChat = button("Проверь расписание", history);
+    const newChat = button("Новая беседа", history);
+    const input = page.getByLabel("Сообщение Соне");
+    await input.fill("Черновик во второй беседе");
+    await originalChat.click();
     await page
-      .locator("#chats")
-      .getByRole("button", { name: "Проверь расписание", exact: true })
-      .click();
-    await page.locator("#composer").waitFor({ state: "hidden" });
+      .locator("#title")
+      .getByText("Проверь расписание", { exact: true })
+      .waitFor();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    await page
+      .locator("#messages")
+      .getByText("Проверь расписание", { exact: true })
+      .waitFor();
+    await input.fill("Черновик в первой беседе");
+    await newChat.click();
+    await page.locator("#welcome").waitFor();
+    assert.equal(await input.inputValue(), "Черновик во второй беседе");
+    await originalChat.click();
+    await page
+      .locator("#title")
+      .getByText("Проверь расписание", { exact: true })
+      .waitFor();
+    assert.equal(await input.inputValue(), "Черновик в первой беседе");
+    await input.clear();
+    await shot("history-continued");
     await nav("agents");
     const shared = page
       .locator("#team-profiles .actions")

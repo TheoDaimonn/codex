@@ -8,7 +8,7 @@ from .knowledge import FIELDS
 # Order follows SQLite foreign keys. Only owner data crosses the device boundary.
 TABLES = {
     "erased_chats": ("id", "id"),
-    "chats": ("id", "id thread title created closed"),
+    "chats": ("id", "id thread title created closed parked"),
     "chat_activity": ("chat turn item", "chat turn item label detail status"),
     "messages": ("chat mid", "chat mid role author text status turn error created"),
     "interactive_senders": ("chat mid", "chat mid bot uid"),
@@ -84,7 +84,7 @@ def dominates(left, right):
 
 def priority(bucket, record):
     data = record["data"] or {}
-    ended = bucket == "chats" and data.get("closed") is not None
+    ended = bucket == "chats" and data.get("closed") is not None and not data.get("parked")
     erased = record["data"] is None or bool(data.get("deleted"))
     complete = bucket == "messages" and data.get("status") in (
         "done",
@@ -170,8 +170,12 @@ class Replica:
             {"bucket": b, "key": k, **v}
             for (b, k), (v, _) in sorted(self.database().items())
         ]
+        parked = any(
+            r["bucket"] == "chats" and r["data"] and r["data"].get("parked")
+            for r in records
+        )
         return {
-            "format": 1,
+            "format": 2 if parked else 1,
             "active": self.store.current()["id"],
             "device": self.device,
             "sequence": int(self.store.setting("replica_seq") or 0),
@@ -187,7 +191,7 @@ class Replica:
 
     def ingest(self, packet):
         self.recover()
-        if packet.get("format") != 1 or not isinstance(packet.get("records"), list):
+        if packet.get("format") not in (1, 2) or not isinstance(packet.get("records"), list):
             raise ValueError("Неизвестный формат реплики.")
         self.capture()
         for row in packet["records"]:
@@ -265,6 +269,7 @@ class Replica:
                         "data": {
                             **v["data"],
                             "closed": max(v["data"]["created"], active[-1][1]),
+                            "parked": 1,
                         },
                     },
                     None,
@@ -274,6 +279,7 @@ class Replica:
             v["data"]["id"]
             for (b, _), (v, _) in state.items()
             if b == "chats" and v["data"] and v["data"]["closed"] is not None
+            and not v["data"].get("parked")
         }
         for pair, (v, _) in state.items():
             data = v["data"]
@@ -338,7 +344,9 @@ class Replica:
             return
         update = ", ".join(k + "=excluded." + k for k in cols if k not in keys)
         tail = "DO UPDATE SET " + update if update else "DO NOTHING"
-        if bucket == "recall_requests":
+        if bucket == "chats":
+            row = {"parked": 0, **row}
+        elif bucket == "recall_requests":
             row = {"required": 0, "eligible_turn": None, **row}
         elif bucket == "worker_roles":
             row = {"knowledge": "", **row}
