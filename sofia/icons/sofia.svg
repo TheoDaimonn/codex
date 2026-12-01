@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="frame" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#8466b7"/>
+      <stop offset=".42" stop-color="#3d2c54"/>
+      <stop offset="1" stop-color="#17121e"/>
+    </linearGradient>
+    <radialGradient id="surface" cx=".28" cy=".2" r=".91">
+      <stop stop-color="#452861"/>
+      <stop offset=".55" stop-color="#21142f"/>
+      <stop offset="1" stop-color="#100d18"/>
+    </radialGradient>
+    <linearGradient id="star" x1="0" x2=".95" y1="0" y2="1">
+      <stop stop-color="#fff3ff"/>
+      <stop offset=".36" stop-color="#e1c4fa"/>
+      <stop offset=".7" stop-color="#ad81e3"/>
+      <stop offset="1" stop-color="#8655bf"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="71" width="896" height="896" rx="211" fill="#08060e" opacity=".8"/>
+  <rect x="64" y="56" width="896" height="896" rx="211" fill="url(#frame)"/>
+  <rect x="68" y="60" width="888" height="888" rx="207" fill="url(#surface)"/>
+  <path d="M512 179c51 192 115 260 316 325-201 51-265 119-316 315-51-196-115-264-316-315 201-65 265-133 316-325Z" fill="#140b22" transform="translate(0 15)" opacity=".8"/>
+  <path fill="url(#star)" fill-rule="evenodd" d="M512 179c51 192 115 260 316 325-201 51-265 119-316 315-51-196-115-264-316-315 201-65 265-133 316-325Zm0 178c-25 78-70 124-150 147 80 25 125 71 150 148 25-77 70-123 150-148-80-23-125-69-150-147Z"/>
+  <path d="M758 198c9 29 24 45 53 53-29 8-44 24-53 53-8-29-24-45-53-53 29-8 45-24 53-53Z" fill="#e1c4fa"/>
+</svg>
