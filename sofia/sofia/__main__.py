@@ -302,6 +302,7 @@ def application(coordinator, bot):
                     "chatgpt_plan": (coordinator.chat_models.account.get("planType") or "ChatGPT") if coordinator.chat_models.chatgpt else None,
                     "active": store.setting("active_provider"),
                     "limits": profiles.windows(),
+                    "quotas": profiles.quotas(),
                     "usage": profiles.last_usage,
                 }
             )

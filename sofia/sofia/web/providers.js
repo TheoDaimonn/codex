@@ -8,8 +8,64 @@ const providerTypes = {
 };
 const profileCall = (operation, data = {}) =>
   request("provider", { operation, ...data });
+const formatTokens = new Intl.NumberFormat("ru");
+function groupProfiles(profiles, key) {
+  const groups = new Map();
+  for (const profile of profiles) {
+    const id = key(profile);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(profile);
+  }
+  return groups;
+}
+function providerQuota(quota) {
+  const details = node("div", undefined, "provider-quota");
+  const limited = quota?.limited_until;
+  const timestamp = (epoch) => new Date(epoch * 1000).toLocaleString("ru");
+  if (limited)
+    details.append(
+      node(
+        "p",
+        "Лимит достигнут · повтор после " + timestamp(limited),
+        "quota-limited",
+      ),
+    );
+  for (const w of quota?.windows || []) {
+    const name = w.unit === "tokens" ? "Токены" : "Запросы";
+    const record = node("div", undefined, "provider-quota-window");
+    record.append(
+      node("strong", name),
+      node(
+        "span",
+        formatTokens.format(w.remaining) +
+          " из " +
+          formatTokens.format(w.capacity),
+      ),
+    );
+    if (w.fresh && !limited) {
+      const meter = node("meter");
+      meter.max = w.capacity;
+      meter.value = w.remaining;
+      meter.setAttribute("aria-label", "Остаток · " + name);
+      record.append(meter);
+    }
+    record.append(
+      node(
+        "small",
+        w.fresh && !limited && w.reset_at
+          ? "Сброс " + timestamp(w.reset_at)
+          : (w.fresh ? "Последний замер " : "Устаревший замер ") +
+              timestamp(w.stamp),
+      ),
+    );
+    details.append(record);
+  }
+  if (!details.childElementCount)
+    details.append(node("p", "API пока не вернул остаток квоты."));
+  return details;
+}
 async function profilesList() {
-  const { profiles, active, limits, usage, google_cli, chatgpt_plan } =
+  const { profiles, active, quotas, usage, google_cli, chatgpt_plan } =
     await profileCall("list");
   el("native-account").textContent = chatgpt_plan
     ? "Подключён · " + chatgpt_plan
@@ -23,12 +79,7 @@ async function profilesList() {
   el("google-subscription").disabled = !google_cli || googleConnecting;
   const sheet = el("profile-list");
   sheet.replaceChildren();
-  const connections = new Map();
-  for (const profile of profiles) {
-    const id = profile.connection || profile.id;
-    if (!connections.has(id)) connections.set(id, []);
-    connections.get(id).push(profile);
-  }
+  const connections = groupProfiles(profiles, (p) => p.connection || p.id);
   for (const [id, members] of connections) {
     const p = members.find((member) => member.id === id) || members[0];
     const current = members.find((member) => member.id === active) || p;
@@ -78,23 +129,7 @@ async function profilesList() {
       }),
     );
     row.append(actions);
-    const windows = limits.filter((w) => w.profile === current.id);
-    for (const w of windows)
-      row.append(
-        node(
-          "small",
-          w.unit +
-            " · " +
-            w.remaining +
-            " / " +
-            w.capacity +
-            (w.reset ? " · сброс " + w.reset : "") +
-            " · " +
-            new Date(w.stamp * 1000).toLocaleString("ru"),
-        ),
-      );
-    if (!windows.length)
-      row.append(node("small", "Провайдер пока не передал остаток квоты."));
+    if (!p.pending) row.append(providerQuota(quotas[p.pool]));
     if (usage[current.id])
       row.append(
         node(

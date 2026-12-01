@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -47,6 +48,34 @@ class DesktopInterface(NativeFixture):
         self.enterContext(patch("sofia.__main__.google_cli", return_value="test/agy"))
 
         self.coordinator.providers.vault = MemoryVault()
+        providers = self.coordinator.providers
+        save = providers.save
+
+        async def save_with_quota(data):
+            result = await save(data)
+            if not data.get("id") and "fixture-alternative" in result.get("models", {}):
+                sibling = providers.profile(
+                    result["models"]["fixture-alternative"]["id"]
+                )
+                providers.observe(
+                    sibling,
+                    {
+                        "x-ratelimit-limit-requests": "100",
+                        "x-ratelimit-remaining-requests": "70",
+                        "x-ratelimit-reset-requests": "10m",
+                        "x-ratelimit-limit-tokens": "500",
+                        "x-ratelimit-remaining-tokens": "42",
+                    },
+                    200,
+                )
+                with providers.db:
+                    providers.db.execute(
+                        "UPDATE provider_windows SET stamp=? WHERE profile=? AND unit='tokens'",
+                        (time.time() - 600, sibling["id"]),
+                    )
+            return result
+
+        self.enterContext(patch.object(providers, "save", side_effect=save_with_quota))
         target = self.root / "Проект Луны"
         (target / "src").mkdir(parents=True)
         (target / ".hidden-sample").mkdir()

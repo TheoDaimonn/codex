@@ -1,8 +1,10 @@
 import json
 import tempfile
 import unittest
+from email.utils import formatdate
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
@@ -109,6 +111,69 @@ class ProfileAccess(unittest.IsolatedAsyncioTestCase):
                 ("responses", "invalid"),
             ],
         )
+
+    async def test_quota_pool_uses_latest_observation_per_unit_and_expires_at_reset(
+        self,
+    ):
+        result = await self.providers.save(
+            {
+                "kind": "chat",
+                "base": "https://gateway.invalid/v1",
+                "label": "Shared gateway",
+                "models": ["one", "two"],
+            }
+        )
+        first, second = [
+            self.providers.profile(result["models"][name]["id"])
+            for name in ("one", "two")
+        ]
+        pool = first["pool"]
+        stamp = 1_800_000_000
+        with patch("sofia.providers.time.time", return_value=stamp):
+            self.providers.observe(
+                first,
+                {
+                    "x-ratelimit-limit-tokens": "500",
+                    "x-ratelimit-remaining-tokens": "250",
+                    "x-ratelimit-reset-tokens": "1m",
+                },
+                200,
+            )
+        with patch("sofia.providers.time.time", return_value=stamp + 2):
+            self.providers.observe(
+                second,
+                {
+                    "x-ratelimit-limit-tokens": "500",
+                    "x-ratelimit-remaining-tokens": "100",
+                    "x-ratelimit-reset-tokens": "2m",
+                    "x-ratelimit-limit-requests": "20",
+                    "x-ratelimit-remaining-requests": "15",
+                    "x-ratelimit-reset-requests": "30s",
+                },
+                200,
+            )
+        quotas = self.providers.quotas(stamp + 3)
+        self.assertEqual(list(quotas), [pool])
+        quota = quotas[pool]
+        self.assertIsNone(quota["limited_until"])
+        self.assertEqual(
+            [
+                (w["unit"], w["remaining"], w["reset_at"], w["fresh"])
+                for w in quota["windows"]
+            ],
+            [("requests", 15, stamp + 32, True), ("tokens", 100, stamp + 122, True)],
+        )
+        expired = self.providers.quotas(stamp + 33)[pool]["windows"]
+        self.assertFalse(expired[0]["fresh"])
+        self.assertTrue(expired[1]["fresh"])
+        with patch("sofia.providers.time.time", return_value=stamp + 3):
+            self.providers.observe(
+                first, {"Retry-After": formatdate(stamp + 15, usegmt=True)}, 429
+            )
+        self.assertEqual(
+            self.providers.quotas(stamp + 4)[pool]["limited_until"], stamp + 15
+        )
+        self.assertIsNone(self.providers.quotas(stamp + 16)[pool]["limited_until"])
 
     async def test_reuse_is_bound_to_source_and_survives_key_rotation(self):
         requests = []

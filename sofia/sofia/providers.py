@@ -3,10 +3,12 @@
 import asyncio
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
 from contextlib import AsyncExitStack
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -16,11 +18,36 @@ from aiohttp import web
 
 from .adapters import Translation, chat_request, functions, gemini_request, sse
 from .antigravity import GoogleSubscription
+from .routing import QUOTA_FRESH_SECONDS
 
 OPENAI_PROTOCOLS = ("responses", "chat")
 MODEL_ID_LIMIT = 163
 CATALOG_LIMIT = 2 * 1024 * 1024
 ERROR_LIMIT = 16 * 1024
+
+
+def reset_time(value, stamp):
+    """Translate a provider duration, epoch or HTTP date to epoch seconds."""
+    if not value:
+        return None
+    raw = value.strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+        number = float(raw)
+        if math.isfinite(number):
+            if number >= 1_000_000_000_000:
+                return number / 1000
+            return number if number >= 1_000_000_000 else stamp + number
+        return None
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    pairs = re.findall(r"(\d+(?:\.\d+)?)(ms|[dhms])", raw.casefold())
+    if pairs and "".join(number + unit for number, unit in pairs) == raw.casefold():
+        seconds = sum(float(number) * units[unit] for number, unit in pairs)
+        return stamp + seconds if math.isfinite(seconds) else None
+    try:
+        parsed = parsedate_to_datetime(raw)
+        return parsed.timestamp() if parsed.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
 
 
 async def upstream_error(response, key):
@@ -135,6 +162,43 @@ class Providers:
                 "SELECT * FROM provider_windows ORDER BY profile,unit"
             )
         ]
+
+    def pool_windows(self, *, now, pool=None):
+        query = """
+            WITH snapshots AS (
+                SELECT p.pool,w.unit,w.capacity,w.remaining,w.reset,w.stamp,
+                    ROW_NUMBER() OVER (PARTITION BY p.pool,w.unit ORDER BY w.stamp DESC,w.profile) AS rank
+                FROM provider_windows w JOIN providers p ON p.id=w.profile
+                WHERE p.pending=0 AND (? IS NULL OR p.pool=?)
+                    AND w.capacity>0 AND w.remaining BETWEEN 0 AND w.capacity
+            )
+            SELECT pool,unit,capacity,remaining,reset,stamp FROM snapshots WHERE rank=1 ORDER BY pool,unit
+        """
+        for stored in self.db.execute(query, (pool, pool)):
+            window = dict(stored)
+            reset = reset_time(window.pop("reset"), window["stamp"])
+            fresh = now - window["stamp"] <= QUOTA_FRESH_SECONDS and (
+                reset is None or reset > now
+            )
+            yield {**window, "reset_at": reset, "fresh": fresh}
+
+    def quotas(self, now=None):
+        now = time.time() if now is None else now
+        pools = {}
+        for source in self.db.execute(
+            """SELECT q.pool,q.reset FROM quota_pools q
+            WHERE q.remaining=0 AND q.reset>? AND EXISTS(
+                SELECT 1 FROM providers p WHERE p.pool=q.pool AND p.pending=0
+            )""",
+            (now,),
+        ):
+            pools[source["pool"]] = {"limited_until": source["reset"], "windows": []}
+        for window in self.pool_windows(now=now):
+            pool = window.pop("pool")
+            pools.setdefault(pool, {"limited_until": None, "windows": []})[
+                "windows"
+            ].append(window)
+        return pools
 
     def profile(self, ident):
         row = self.db.execute("SELECT * FROM providers WHERE id=?", (ident,)).fetchone()
@@ -560,44 +624,52 @@ class Providers:
         return {"modelProvider": "sofia", "model": self.alias(ident, row["model"])}
 
     def observe(self, row, headers, status):
-        windows = []
+        now = time.time()
+        observed = False
         with self.db:
             for unit in ("tokens", "requests"):
-                total = headers.get("x-ratelimit-limit-" + unit)
-                remaining = headers.get("x-ratelimit-remaining-" + unit)
-                if (
-                    (total or "").isdigit()
-                    and (remaining or "").isdigit()
-                    and int(total) > 0
-                ):
+                try:
+                    total = int(headers.get("x-ratelimit-limit-" + unit, ""))
+                    remaining = int(headers.get("x-ratelimit-remaining-" + unit, ""))
+                except ValueError:
+                    continue
+                if 0 <= remaining <= total < 2**63 and total > 0:
                     reset = headers.get("x-ratelimit-reset-" + unit)
                     self.db.execute(
                         "INSERT OR REPLACE INTO provider_windows VALUES(?,?,?,?,?,?)",
                         (
                             row["id"],
                             unit,
-                            int(total),
-                            int(remaining),
+                            total,
+                            remaining,
                             reset,
-                            time.time(),
+                            now,
                         ),
                     )
-                    windows.append(100 * (1 - int(remaining) / int(total)))
-        if windows:
-            self.store.routing.observe(
-                row["pool"], {"primary": {"usedPercent": max(windows)}}
-            )
+                    observed = True
         if status == 429:
-            retry = headers.get("Retry-After", "")
-            delay = int(retry) if retry.isdigit() else 60
+            retry_at = reset_time(headers.get("Retry-After"), now)
             self.store.routing.observe(
                 row["pool"],
                 {
                     "primary": {
                         "usedPercent": 100,
-                        "resetsAt": time.time() + max(1, delay),
+                        "resetsAt": max(now + 1, retry_at or now + 60),
                     }
                 },
+                now=now,
+            )
+        elif observed:
+            windows = [
+                {
+                    "usedPercent": 100 * (1 - w["remaining"] / w["capacity"]),
+                    "resetsAt": w["reset_at"],
+                }
+                for w in self.pool_windows(now=now, pool=row["pool"])
+                if w["fresh"]
+            ]
+            self.store.routing.observe(
+                row["pool"], dict(zip(("primary", "secondary"), windows)), now=now
             )
 
     def upstream_request(self, kind, base, model, payload):

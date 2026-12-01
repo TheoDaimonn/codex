@@ -1,6 +1,5 @@
 "use strict";
 
-const formatTokens = new Intl.NumberFormat("ru");
 let usageRequest = 0;
 function usageBars(title, rows) {
   const card = node("section", undefined, "card");
@@ -98,20 +97,22 @@ async function showUsage() {
       );
       q.append(row);
     }
-  for (const p of providers.profiles) {
-    const windows = providers.limits.filter((w) => w.profile === p.id);
-    q.append(
-      node(
-        "p",
-        p.label +
-          " · " +
-          (windows.length
-            ? windows
-                .map((w) => w.remaining + " / " + w.capacity + " " + w.unit)
-                .join(" · ")
-            : "провайдер не передал остаток"),
+  const pools = groupProfiles(
+    providers.profiles.filter((p) => !p.pending),
+    (p) => p.pool,
+  );
+  for (const [pool, members] of pools) {
+    const labels = new Set(
+      members.map((p) =>
+        p.kind === "antigravity" ? providerTypes.antigravity : p.label,
       ),
     );
+    const row = node("section", undefined, "usage-provider");
+    row.append(node("h3", [...labels].join(" · ")));
+    if (members.length > 1)
+      row.append(node("small", "Моделей в пуле: " + members.length));
+    row.append(providerQuota(providers.quotas[pool]));
+    q.append(row);
   }
   if (!q.childElementCount)
     q.append(node("p", native.error || "Провайдер не передал квоту."));

@@ -106,7 +106,7 @@ jobs:
           $env:SOFIA_TEST_CODEX = "$app\native\runtime\bin\codex.exe"
           uv run --directory sofia --locked --group package python -c "from package_desktop import validate_runtime; import os,pathlib; validate_runtime(pathlib.Path(os.environ['SOFIA_TEST_CODEX']).parents[1])"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv run --directory sofia --locked python -m unittest tests.test_composer.ComposerTests.test_subscription_catalog_excludes_stale_config_and_chat_model tests.test_conversation.NativeConversation.test_switching_history_preserves_chat_memory_and_native_context tests.test_model_settings.ProfileAccess.test_responses_falls_back_only_when_operations_are_unsupported
+          uv run --directory sofia --locked python -m unittest tests.test_composer.ComposerTests.test_subscription_catalog_excludes_stale_config_and_chat_model tests.test_conversation.NativeConversation.test_switching_history_preserves_chat_memory_and_native_context tests.test_model_settings.ProfileAccess.test_responses_falls_back_only_when_operations_are_unsupported tests.test_model_settings.ProfileAccess.test_quota_pool_uses_latest_observation_per_unit_and_expires_at_reset
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python sofia/smoke_desktop.py "$app\sofia.exe" --browser-channel msedge
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

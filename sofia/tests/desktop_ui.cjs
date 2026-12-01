@@ -324,7 +324,27 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
       .waitFor();
     assert.equal(await connection.locator("select").count(), 0);
     assert.equal(await button("Использовать в чате", connection).count(), 0);
+    await connection.getByText("70 из 100", { exact: true }).waitFor();
+    await connection
+      .getByRole("meter", { name: "Остаток · Запросы" })
+      .waitFor();
     await shot("settings");
+    await nav("usage");
+    const sharedQuota = page.locator("#usage-quota .usage-provider").filter({
+      has: page.getByRole("heading", { name: "Тестовый сервер", exact: true }),
+    });
+    await sharedQuota.getByText("Моделей в пуле: 2", { exact: true }).waitFor();
+    assert.equal(await sharedQuota.count(), 1);
+    await sharedQuota.getByText("70 из 100", { exact: true }).waitFor();
+    await sharedQuota.getByText(/^Устаревший замер /).waitFor();
+    assert.equal(
+      await sharedQuota
+        .getByRole("meter", { name: "Остаток · Токены" })
+        .count(),
+      0,
+    );
+    await sharedQuota.scrollIntoViewIfNeeded();
+    await shot("provider-quota");
     await nav("chat");
     await button("Выбрать модель").click();
     await page

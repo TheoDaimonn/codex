@@ -2,6 +2,8 @@
 
 import time
 
+QUOTA_FRESH_SECONDS = 300
+
 
 class Routing:
     def __init__(self, store):
@@ -84,7 +86,7 @@ class Routing:
         for row in rows:
             stale = (
                 row["observed"] is None
-                or now - row["observed"] > 300
+                or now - row["observed"] > QUOTA_FRESH_SECONDS
                 or (row["reset"] is not None and row["reset"] <= now)
             )
             if row["remaining"] == 0 and row["reset"] and now < row["reset"]:
