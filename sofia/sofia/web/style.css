@@ -79,6 +79,7 @@ button:disabled {
 }
 button:focus-visible,
 a:focus-visible,
+summary:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible,
@@ -869,6 +870,39 @@ form > button {
 }
 .settings-card > h2 {
   font-size: 1.22rem;
+}
+.setup-guide {
+  margin: 12px 0;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.setup-guide > summary {
+  padding: 11px 14px;
+  cursor: pointer;
+  color: var(--violet);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.setup-guide > summary:hover {
+  color: var(--text);
+}
+.setup-guide-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 0.86rem;
+}
+.setup-guide-body ol {
+  margin: 0;
+  padding-inline-start: 1.4em;
+}
+.setup-guide-body li + li,
+.setup-guide-body p {
+  margin-top: 9px;
+}
+.setup-guide-body strong {
+  color: var(--text);
 }
 .settings-card form,
 .settings-card #device-sync {

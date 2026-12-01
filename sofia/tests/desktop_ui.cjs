@@ -262,6 +262,40 @@ const [url, folder, out] = process.argv.slice(2);
       await page.locator("#" + id).waitFor();
       await noOverflow();
     }
+    for (const [tab, title, action, link, href] of [
+      [
+        "Устройства",
+        "Как включить синхронизацию через Google Drive",
+        "Подключить это устройство",
+        "Создание OAuth-клиента",
+        "https://developers.google.com/workspace/guides/create-credentials#desktop-app",
+      ],
+      [
+        "Telegram",
+        "Как подключить бота через @BotFather",
+        "/newbot",
+        "Открыть @BotFather",
+        "https://t.me/BotFather",
+      ],
+    ]) {
+      await button(tab, page.locator("#settings-tabs")).click();
+      const guide = page.locator("details:visible").filter({ hasText: title });
+      const toggle = guide.getByText(title, { exact: true });
+      const step = guide.getByText(action, { exact: true });
+      assert.equal(await step.isVisible(), false);
+      await toggle.focus();
+      await page.keyboard.press("Enter");
+      await step.waitFor();
+      const source = guide.getByRole("link", { name: link, exact: true });
+      assert.equal(await source.getAttribute("href"), href);
+      assert.equal(await source.getAttribute("target"), "_blank");
+      await noOverflow();
+      await page.setViewportSize({ width: 320, height: 760 });
+      await noOverflow();
+      await page.setViewportSize({ width: 1360, height: 840 });
+      await toggle.click();
+      assert.equal(await step.isVisible(), false);
+    }
     await nav("chat");
     await button("Начать новую общую беседу").click();
     await button("Отменить", page.locator("#confirm")).click();

@@ -381,6 +381,62 @@
           >
             <h2>Аккаунт и устройства</h2>
             <p id="device-status"></p>
+            <details class="setup-guide">
+              <summary>Как включить синхронизацию через Google Drive</summary>
+              <div class="setup-guide-body">
+                <ol>
+                  <li>
+                    <strong>Подготовьте Google Cloud.</strong>
+                    Включите Google Drive API, настройте экран согласия и
+                    создайте OAuth-клиент типа <strong>Desktop app</strong>.
+                    Если проект в режиме Testing с аудиторией External, добавьте
+                    свой аккаунт в Test users.
+                    <a
+                      href="https://developers.google.com/workspace/guides/enable-apis#drive-api"
+                      target="_blank"
+                      rel="noreferrer"
+                      >Включение Drive API</a
+                    >
+                    ·
+                    <a
+                      href="https://developers.google.com/workspace/guides/configure-oauth-consent"
+                      target="_blank"
+                      rel="noreferrer"
+                      >Экран согласия</a
+                    >
+                    ·
+                    <a
+                      href="https://developers.google.com/workspace/guides/create-credentials#desktop-app"
+                      target="_blank"
+                      rel="noreferrer"
+                      >Создание OAuth-клиента</a
+                    >
+                  </li>
+                  <li>
+                    <strong>На первом компьютере.</strong>
+                    Введите ниже ID и секрет клиента. Нажмите
+                    <strong>Войти через Google</strong>
+                    и подтвердите доступ к данным приложения. По возвращении
+                    нажмите
+                    <strong>Включить на первом устройстве</strong>, затем
+                    <strong>Показать код</strong>. Сохраните код восстановления.
+                  </li>
+                  <li>
+                    <strong>На втором компьютере.</strong>
+                    Используйте тот же OAuth-клиент и Google-аккаунт. Введите
+                    <strong>Код с первого устройства</strong> и нажмите
+                    <strong>Подключить это устройство</strong>. Код нужен для
+                    расшифровки данных.
+                  </li>
+                </ol>
+                <p>
+                  Статус <strong>Обновлено</strong> показывает время последнего
+                  обмена. Кнопка <strong>Синхронизировать</strong> запускает
+                  обмен сразу. Беседы и граф передаются в зашифрованном виде
+                  через скрытую папку приложения на Drive.
+                </p>
+              </div>
+            </details>
             <form id="device-login">
               <label
                 >Google OAuth client ID (Desktop)<input
@@ -428,6 +484,57 @@
           >
             <h2>Telegram</h2>
             <div id="bot-status"></div>
+            <details class="setup-guide">
+              <summary>Как подключить бота через @BotFather</summary>
+              <div class="setup-guide-body">
+                <ol>
+                  <li>
+                    Отправьте <code>/newbot</code> в чате с @BotFather. Задайте
+                    имя и свободное имя пользователя с окончанием
+                    <code>bot</code>. Скопируйте выданный токен.
+                    <a
+                      href="https://t.me/BotFather"
+                      target="_blank"
+                      rel="noreferrer"
+                      >Открыть @BotFather</a
+                    >
+                  </li>
+                  <li>
+                    На компьютере координатора заполните поля
+                    <strong>Токен бота</strong> и
+                    <strong>Пароль для участников</strong>. Для подтверждений и
+                    управления моделями введите свой числовой
+                    <strong>Telegram ID владельца</strong>.
+                  </li>
+                  <li>
+                    Нажмите <strong>Подключить бота</strong> и откройте с ним
+                    личный чат. Отправьте <code>/start</code>, дождитесь запроса
+                    и введите пароль для участников. Следующее сообщение
+                    появится в общей беседе в Соне.
+                  </li>
+                </ol>
+                <p>
+                  Чтобы узнать свой ID, в Telegram Desktop откройте
+                  <strong
+                    >Настройки → Продвинутые настройки → Экспорт данных из
+                    Telegram</strong
+                  >. Выберите сведения об аккаунте и формат JSON. В файле
+                  <code>result.json</code> найдите
+                  <code>personal_information.user_id</code>.
+                  <a
+                    href="https://bugs.telegram.org/c/60/7"
+                    target="_blank"
+                    rel="noreferrer"
+                    >Как экспортировать данные Telegram</a
+                  >
+                </p>
+                <p>
+                  <code>/clean</code> начинает новый общий чат. Владелец может
+                  открыть список моделей через <code>/models</code>. Бот
+                  отвечает, пока Соня работает на компьютере координатора.
+                </p>
+              </div>
+            </details>
             <form id="bot-form">
               <label
                 >Токен бота<input

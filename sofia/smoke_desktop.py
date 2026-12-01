@@ -98,6 +98,23 @@ def check_picker(url, label, channel):
             page.get_by_role("button", name="Выбрать модель", exact=True).click()
             page.locator("#composer-options button").filter(has_text=label).click()
             page.locator("#model-name").get_by_text(label, exact=True).wait_for()
+            page.locator('[data-page="settings"]').click()
+            tabs = page.locator("#settings-tabs")
+            for tab, heading, link in (
+                (
+                    "Устройства",
+                    "Как включить синхронизацию через Google Drive",
+                    "Создание OAuth-клиента",
+                ),
+                (
+                    "Telegram",
+                    "Как подключить бота через @BotFather",
+                    "Открыть @BotFather",
+                ),
+            ):
+                tabs.get_by_role("button", name=tab, exact=True).click()
+                page.get_by_text(heading, exact=True).click()
+                page.get_by_role("link", name=link, exact=True).wait_for()
         finally:
             browser.close()
 
@@ -123,7 +140,7 @@ def smoke(binary, browser_channel=None):
         native.mkdir()
         (native / "config.toml").write_text(
             'model_provider="fixture"\nmodel="gpt-6.2-sol"\n[analytics]\nenabled=false\n'
-            '[features]\nplugins=false\n'
+            "[features]\nplugins=false\n"
             '[model_providers.fixture]\nname="fixture"\nwire_api="responses"\n'
             f'base_url="http://127.0.0.1:{fixture.server_port}/v1"\nenv_key="SOFIA_FIXTURE_KEY"\n'
             f'model_catalog_url="http://127.0.0.1:{fixture.server_port}/v1/models"\n',
