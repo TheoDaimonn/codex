@@ -40,6 +40,8 @@ jobs:
           git config --global core.longpaths true
           python sofia/stage_v8_cargo.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import sys; sys.path.insert(0,'scripts'); from codex_package.ripgrep import fetch_rg; from codex_package.targets import TARGET_SPECS; fetch_rg(TARGET_SPECS['x86_64-pc-windows-msvc'])"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/build_codex_package.py --target x86_64-pc-windows-msvc --cargo-profile dev-small --package-dir native-runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git diff --exit-code -- codex-rs/Cargo.lock

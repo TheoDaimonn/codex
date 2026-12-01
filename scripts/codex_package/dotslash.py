@@ -10,6 +10,8 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from time import time_ns
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -169,7 +171,24 @@ def download_archive(url: str, archive_path: Path) -> None:
     temp_path.unlink(missing_ok=True)
     try:
         request = Request(url, headers={"User-Agent": "codex-package"})
-        with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECS) as response:
+        try:
+            response = urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECS)
+        except HTTPError as exc:
+            parsed = urlparse(url)
+            if (
+                exc.code != 618
+                or parsed.hostname != "github.com"
+                or "/releases/download/" not in parsed.path
+            ):
+                raise
+            exc.close()
+            # An intermediary may have cached the redirect to an expired signed URL.
+            query = "&".join(filter(None, (parsed.query, f"retry={time_ns()}")))
+            request = Request(
+                parsed._replace(query=query).geturl(), headers=request.headers
+            )
+            response = urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECS)
+        with response:
             with open(temp_path, "wb") as out:
                 shutil.copyfileobj(response, out)
         temp_path.replace(archive_path)
