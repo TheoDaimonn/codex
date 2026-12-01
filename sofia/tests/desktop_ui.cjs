@@ -4,7 +4,7 @@ const { chromium, webkit } = require(
 );
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const [url, folder, out] = process.argv.slice(2);
+const [url, folder, out, providerUrl] = process.argv.slice(2);
 (async () => {
   const browser =
     process.env.SOFIA_UI_BROWSER === "webkit"
@@ -205,11 +205,11 @@ const [url, folder, out] = process.argv.slice(2);
     await button("Добавить подключение").click();
     form = page.locator("#profile-editor form");
     await form.getByLabel("Название").fill("Тестовый сервер");
-    await form
-      .getByLabel("Базовый URL API")
-      .fill("https://models.example.invalid/v1");
-    await form.getByLabel("Модель", { exact: true }).fill("fixture-model");
+    await form.getByLabel("Базовый URL API").fill(providerUrl);
     await form.getByLabel("API-ключ").fill("fixture-only");
+    await form.getByLabel("API-ключ").press("Tab");
+    const modelList = form.getByLabel("Модель из каталога", { exact: true });
+    await modelList.selectOption("fixture-model");
     await button("Сохранить", form).click();
     await page.getByRole("heading", { name: "Тестовый сервер" }).waitFor();
     await shot("settings");
@@ -230,6 +230,20 @@ const [url, folder, out] = process.argv.slice(2);
       .locator("#profile-list .card")
       .filter({ hasText: "Тестовый сервер" });
     await button("Изменить", card).click();
+    await modelList.waitFor();
+    assert.equal(await modelList.inputValue(), "fixture-model");
+    await form
+      .getByLabel("Базовый URL API")
+      .fill(new URL("/unsupported", providerUrl).href);
+    await form.getByLabel("Базовый URL API").press("Tab");
+    await form
+      .getByRole("status")
+      .getByText(/HTTP 404/)
+      .waitFor();
+    assert.equal(
+      await form.getByLabel("Модель", { exact: true }).inputValue(),
+      "fixture-model",
+    );
     await button("Отменить", page.locator("#profile-editor")).click();
     page.once("dialog", (d) => d.accept());
     await button("Удалить подключение", card).click();

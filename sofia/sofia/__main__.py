@@ -256,6 +256,11 @@ def application(coordinator, bot):
                 result = await profiles.save(data)
                 coordinator.wake()
                 return web.json_response(result)
+            if command == "discover":
+                return web.json_response(
+                    {"models": await profiles.discover(data)},
+                    headers={"Cache-Control": "no-store"},
+                )
             if command == "delete":
                 await profiles.remove(data["id"], data["version"])
                 coordinator.wake()

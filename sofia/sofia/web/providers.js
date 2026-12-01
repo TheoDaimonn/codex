@@ -121,6 +121,11 @@ function editProvider(profile) {
     base = node("input"),
     key = node("input"),
     pool = node("input");
+  const picker = node("select");
+  const modelField = labeled("Модель", model);
+  const pickerField = labeled("Модель из каталога", picker);
+  const catalogStatus = node("p", undefined, "meta");
+  catalogStatus.setAttribute("role", "status");
   const kind = selectOptions(
     Object.fromEntries(
       Object.entries(providerTypes).filter(([k]) => k !== "antigravity"),
@@ -131,19 +136,93 @@ function editProvider(profile) {
   keyless.type = "checkbox";
   label.required = true;
   label.value = profile?.label || "";
-  model.required = true;
   model.value = profile?.model || "";
   base.type = "url";
+  base.placeholder = "https://api.openai.com/v1";
   base.value = profile?.base || "";
   key.type = "password";
   key.autocomplete = "off";
   pool.value = profile?.pool || "";
+  const openAI = () => kind.value === "responses" || kind.value === "chat";
+  const retry = graphButton("Загрузить модели", loadCatalog);
+  const toggle = graphButton("Ввести ID вручную", () =>
+    chooseFromCatalog(pickerField.hidden),
+  );
+  const catalogActions = node("div", undefined, "actions");
+  catalogActions.append(retry, toggle);
+  let catalogRevision = 0;
+
+  function chooseFromCatalog(enabled) {
+    pickerField.hidden = !enabled;
+    picker.required = enabled;
+    modelField.hidden = enabled;
+    model.required = !enabled;
+    toggle.textContent = enabled ? "Ввести ID вручную" : "Выбрать из каталога";
+  }
+
+  function clearCatalog() {
+    catalogRevision += 1;
+    chooseFromCatalog(false);
+    picker.replaceChildren();
+    toggle.hidden = true;
+    catalogActions.hidden = !openAI();
+    retry.disabled = !base.value || !base.validity.valid;
+    catalogStatus.textContent = openAI()
+      ? "Список моделей загрузится после ввода адреса и ключа."
+      : "";
+  }
+
+  async function loadCatalog() {
+    if (!openAI() || !base.value || !base.validity.valid) return;
+    const revision = ++catalogRevision;
+    retry.disabled = true;
+    catalogStatus.textContent = "Загружаю список моделей…";
+    try {
+      const { models } = await profileCall("discover", {
+        id: profile?.id,
+        version: profile?.version,
+        kind: kind.value,
+        base: base.value,
+        key: key.value,
+      });
+      if (revision !== catalogRevision || !form.isConnected) return;
+      picker.replaceChildren(
+        new Option("Выбрать модель", ""),
+        ...models.map((id) => new Option(id, id)),
+      );
+      const current = model.value.trim();
+      picker.value = models.includes(current) ? current : "";
+      toggle.hidden = models.length === 0;
+      chooseFromCatalog(models.length > 0 && (!current || !!picker.value));
+      catalogStatus.textContent = models.length
+        ? "Моделей на сервере · " + models.length
+        : "Сервер вернул пустой список. Можно ввести ID модели вручную.";
+    } catch (err) {
+      if (revision !== catalogRevision || !form.isConnected) return;
+      chooseFromCatalog(false);
+      picker.replaceChildren();
+      toggle.hidden = true;
+      catalogStatus.textContent =
+        err.message + " Можно ввести ID модели вручную.";
+    } finally {
+      if (revision === catalogRevision && form.isConnected)
+        retry.disabled = false;
+    }
+  }
+
+  picker.onchange = () => {
+    if (picker.value) model.value = picker.value;
+  };
+  for (const field of [base, key, kind]) {
+    field.oninput = clearCatalog;
+    field.onchange = loadCatalog;
+  }
+  key.onpaste = () => setTimeout(loadCatalog, 0);
   form.append(
     node("h2", profile ? "Изменить подключение" : "Новое подключение"),
     labeled("Название", label),
     labeled("Протокол", kind),
     labeled("Базовый URL API", base),
-    labeled("Модель", model),
     labeled(
       profile && !profile.pending ? "Новый ключ (необязательно)" : "API-ключ",
       key,
@@ -151,6 +230,10 @@ function editProvider(profile) {
     ...(profile?.pending
       ? [labeled("Этот сервер работает без ключа", keyless)]
       : []),
+    pickerField,
+    modelField,
+    catalogStatus,
+    catalogActions,
     labeled("Общий пул квоты (необязательно)", pool),
     node("button", "Сохранить", "primary"),
     graphButton("Отменить", () => el("profile-editor").replaceChildren()),
@@ -164,7 +247,7 @@ function editProvider(profile) {
         label: label.value,
         kind: kind.value,
         base: base.value,
-        model: model.value,
+        model: pickerField.hidden ? model.value : picker.value,
         key: key.value,
         keyless: keyless.checked,
         pool: pool.value,
@@ -176,6 +259,8 @@ function editProvider(profile) {
     }
   };
   el("profile-editor").replaceChildren(form);
+  clearCatalog();
+  if (profile && !profile.pending) void loadCatalog();
   label.focus();
 }
 el("profile-new").onclick = () => editProvider(null);

@@ -15,6 +15,21 @@ from aiohttp import web
 from .adapters import Translation, chat_request, functions, gemini_request, sse
 from .antigravity import GoogleSubscription
 
+OPENAI_PROTOCOLS = ("responses", "chat")
+MODEL_ID_LIMIT = 163
+CATALOG_LIMIT = 2 * 1024 * 1024
+
+
+def profile_field(data, name, limit):
+    value = data.get(name, "")
+    if (
+        not isinstance(value, str)
+        or len(value) > limit
+        or any(ord(c) < 32 for c in value)
+    ):
+        raise ValueError("Проверьте поля профиля модели.")
+    return value.strip()
+
 
 class Providers:
     def __init__(self, store, vault=keyring):
@@ -39,7 +54,9 @@ class Providers:
                 "ALTER TABLE providers ADD COLUMN pending INTEGER NOT NULL DEFAULT 0"
             )
         self.google = GoogleSubscription(self)
-        self.db.execute("CREATE TABLE IF NOT EXISTS google_models(profile TEXT PRIMARY KEY,levels TEXT,default_level TEXT)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS google_models(profile TEXT PRIMARY KEY,levels TEXT,default_level TEXT)"
+        )
         self.runner = None
         self.http = None
         self.endpoint = None
@@ -90,44 +107,115 @@ class Providers:
         return dict(row)
 
     @staticmethod
-    def fields(data):
-        kind = data["kind"]
-
-        def field(name, limit):
-            value = data.get(name, "")
-            if (
-                not isinstance(value, str)
-                or len(value) > limit
-                or any(ord(c) < 32 for c in value)
-            ):
-                raise ValueError("Проверьте поля профиля модели.")
-            return value.strip()
-
-        base = field("base", 2048).rstrip("/")
-        model = field("model", 163)
-        label = field("label", 200)
+    def endpoint_fields(data):
+        kind = data.get("kind")
+        base = profile_field(data, "base", 2048).rstrip("/")
         if kind == "gemini" and not base:
             base = "https://generativelanguage.googleapis.com/v1beta"
         target = urlsplit(base)
         if (
-            kind not in ("responses", "chat", "gemini")
+            kind not in (*OPENAI_PROTOCOLS, "gemini")
             or target.scheme not in ("https", "http")
             or not target.hostname
             or target.username
             or target.password
             or target.query
             or target.fragment
-            or not label
-            or not model
         ):
-            raise ValueError("Укажите тип подключения, адрес API, название и модель.")
+            raise ValueError("Проверьте протокол и базовый URL API.")
         if target.scheme == "http" and target.hostname not in (
             "localhost",
             "127.0.0.1",
             "::1",
         ):
             raise ValueError("Для удалённого API с ключом используйте HTTPS.")
+        return kind, base
+
+    @classmethod
+    def fields(cls, data):
+        kind, base = cls.endpoint_fields(data)
+        model = profile_field(data, "model", MODEL_ID_LIMIT)
+        label = profile_field(data, "label", 200)
+        if not (label and model):
+            raise ValueError("Укажите название подключения и модель.")
         return kind, base, model, label
+
+    async def read_key(self, row):
+        if not row["secret"]:
+            return ""
+        try:
+            key = await asyncio.to_thread(
+                self.vault.get_password, self.service, row["secret"]
+            )
+        except keyring.errors.KeyringError:
+            raise ValueError("Системное хранилище ключей недоступно.") from None
+        if not key:
+            raise ValueError("Ключ этого профиля недоступен.")
+        return key
+
+    async def discover(self, data):
+        kind, base = self.endpoint_fields(data)
+        if kind not in OPENAI_PROTOCOLS:
+            raise ValueError("Каталог доступен для протоколов OpenAI.")
+        key = profile_field(data, "key", 8192)
+        if not key and data.get("id"):
+            saved = self.profile(data["id"])
+            if saved["version"] != data.get("version"):
+                raise ValueError("Подключение изменилось. Обнови список.")
+            if saved["base"] == base and saved["kind"] in OPENAI_PROTOCOLS:
+                key = await self.read_key(saved)
+
+        headers = {"Accept": "application/json"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        try:
+            async with self.http.get(
+                base + "/models",
+                headers=headers,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status in (401, 403):
+                    raise ValueError(
+                        "Сервер отклонил доступ к /models. Проверь API-ключ."
+                    )
+                if response.status != 200:
+                    raise ValueError(
+                        f"Сервер вернул HTTP {response.status} для /models."
+                    )
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    body.extend(chunk)
+                    if len(body) > CATALOG_LIMIT:
+                        raise ValueError("Ответ /models слишком большой.")
+        except (aiohttp.ClientError, TimeoutError):
+            raise ValueError(
+                "Не удалось получить список моделей с этого адреса."
+            ) from None
+        try:
+            catalog = json.loads(body)
+        except (ValueError, RecursionError):
+            raise ValueError("Сервер вернул некорректный JSON для /models.") from None
+        match catalog:
+            case {"data": list(items)}:
+                pass
+            case _:
+                raise ValueError(
+                    "В ответе /models ожидается список моделей в поле data."
+                )
+        ids = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            model = item.get("id")
+            if (
+                isinstance(model, str)
+                and 0 < len(model) <= MODEL_ID_LIMIT
+                and model == model.strip()
+                and model.isprintable()
+            ):
+                ids[model] = None
+        return list(ids)
 
     async def save(self, data):
         kind, base, model, label = self.fields(data)
@@ -136,7 +224,7 @@ class Providers:
         version = prev["version"] if prev else 0
         if prev and version != data.get("version"):
             raise ValueError("Профиль изменился.")
-        key = data.get("key", "")
+        key = profile_field(data, "key", 8192)
         if prev and prev["pending"] and not key and data.get("keyless") is not True:
             raise ValueError("Введите API-ключ или подтвердите работу без ключа.")
         reference = prev["secret"] if prev and prev["base"] == base else ""
@@ -243,16 +331,33 @@ class Providers:
         alias = self.alias(ident, row["model"])
         with self.db:
             self.db.execute("DELETE FROM google_models WHERE profile=?", (ident,))
-            self.db.execute("DELETE FROM settings WHERE key=?", ("google_effort:" + ident,))
+            self.db.execute(
+                "DELETE FROM settings WHERE key=?", ("google_effort:" + ident,)
+            )
             self.db.execute("DELETE FROM provider_windows WHERE profile=?", (ident,))
-            self.db.execute("DELETE FROM routes WHERE profile='sofia' AND model=?", (alias,))
-            self.db.execute("UPDATE schedules SET model='',version=version+1 WHERE model=?", (alias,))
-            self.db.execute("UPDATE settings SET value='' WHERE (key='cron_model' AND value=?) OR (key='active_provider' AND value=?)", (alias, ident))
+            self.db.execute(
+                "DELETE FROM routes WHERE profile='sofia' AND model=?", (alias,)
+            )
+            self.db.execute(
+                "UPDATE schedules SET model='',version=version+1 WHERE model=?",
+                (alias,),
+            )
+            self.db.execute(
+                "UPDATE settings SET value='' WHERE (key='cron_model' AND value=?) OR (key='active_provider' AND value=?)",
+                (alias, ident),
+            )
             self.db.execute("DELETE FROM providers WHERE id=?", (ident,))
         self.last_usage.pop(ident, None)
-        if row["secret"] and not self.db.execute("SELECT 1 FROM providers WHERE secret=?", (row["secret"],)).fetchone():
+        if (
+            row["secret"]
+            and not self.db.execute(
+                "SELECT 1 FROM providers WHERE secret=?", (row["secret"],)
+            ).fetchone()
+        ):
             try:
-                await asyncio.to_thread(self.vault.delete_password, self.service, row["secret"])
+                await asyncio.to_thread(
+                    self.vault.delete_password, self.service, row["secret"]
+                )
             except keyring.errors.PasswordDeleteError:
                 pass
 
@@ -322,15 +427,7 @@ class Providers:
             row = self.profile(ident)
             if row["pending"] or model != row["model"]:
                 raise ValueError("Модель отсутствует в профиле.")
-            key = (
-                await asyncio.to_thread(
-                    self.vault.get_password, self.service, row["secret"]
-                )
-                if row["secret"]
-                else ""
-            )
-            if row["secret"] and not key:
-                raise ValueError("Ключ этого профиля недоступен.")
+            key = await self.read_key(row)
         except (ValueError, TypeError, KeyError, keyring.errors.KeyringError) as exc:
             return web.json_response({"error": {"message": str(exc)}}, status=400)
         headers = {"Accept": "text/event-stream"}

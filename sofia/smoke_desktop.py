@@ -25,13 +25,22 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path != "/v1/models":
+        if url.path == "/custom/v1/models":
+            if self.headers.get("Authorization") != "Bearer fixture":
+                self.send_error(401)
+                return
+            catalog = {"data": [{"id": "test-provider/model"}]}
+        elif url.path == "/v1/models":
+            if parse_qs(url.query).get("client_version") != [
+                self.server.client_version
+            ]:
+                self.send_error(400, "Incorrect model catalog client_version")
+                return
+            catalog = {"models": [self.server.sol]}
+        else:
             self.send_error(404)
             return
-        if parse_qs(url.query).get("client_version") != [self.server.client_version]:
-            self.send_error(400, "Incorrect model catalog client_version")
-            return
-        body = json.dumps({"models": [self.server.sol]}).encode()
+        body = json.dumps(catalog).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -87,7 +96,7 @@ def until(proc, operation, limit=90):
     raise RuntimeError(f"Приложение не прошло проверку, код завершения {proc.poll()}")
 
 
-def check_picker(url, label, channel):
+def check_interface(url, label, custom_base, channel):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
@@ -115,6 +124,17 @@ def check_picker(url, label, channel):
                 tabs.get_by_role("button", name=tab, exact=True).click()
                 page.get_by_text(heading, exact=True).click()
                 page.get_by_role("link", name=link, exact=True).wait_for()
+            tabs.get_by_role("button", name="Модели", exact=True).click()
+            page.get_by_role("button", name="Добавить подключение", exact=True).click()
+            form = page.locator("#profile-editor form")
+            form.get_by_label("Название", exact=True).fill("Тестовый провайдер")
+            form.get_by_label("Базовый URL API", exact=True).fill(custom_base)
+            key = form.get_by_label("API-ключ", exact=True)
+            key.fill("fixture")
+            key.press("Tab")
+            form.get_by_label("Модель из каталога", exact=True).select_option(
+                "test-provider/model"
+            )
         finally:
             browser.close()
 
@@ -195,9 +215,10 @@ def smoke(binary, browser_channel=None):
                     sol
                 ) == fixture.sol["display_name"], state["composer"]
                 if browser_channel:
-                    check_picker(
+                    check_interface(
                         f"http://127.0.0.1:{port}",
                         fixture.sol["display_name"],
+                        f"http://127.0.0.1:{fixture.server_port}/custom/v1",
                         browser_channel,
                     )
                 api("composer", {"chat": chat, "operation": "model", "key": sol})

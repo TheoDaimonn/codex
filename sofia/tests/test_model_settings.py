@@ -100,3 +100,65 @@ class ProfileAccess(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.providers.choice()["model"], self.providers.alias(draft["id"], "ready")
         )
+
+    async def test_catalog_uses_the_model_endpoint_and_bounds_saved_credentials(self):
+        requests = []
+
+        async def catalog(request):
+            requests.append((request.path, request.headers.get("Authorization")))
+            if request.path == "/redirect/models":
+                raise web.HTTPFound("/gateway/v1/models")
+            return web.json_response(
+                {
+                    "data": [
+                        {"id": "vendor/chat"},
+                        {"id": "second"},
+                        {"id": "second"},
+                        {"id": 42},
+                    ]
+                }
+            )
+
+        app = web.Application()
+        app.router.add_get("/{path:.+}/models", catalog)
+        async with TestServer(app) as server:
+            await self.providers.open()
+            self.addAsyncCleanup(self.providers.close)
+            base = str(server.make_url("/gateway/v1"))
+            profile = await self.providers.save(
+                {
+                    "label": "catalog",
+                    "kind": "responses",
+                    "base": base,
+                    "model": "saved-model",
+                    "key": "saved-test-key",
+                }
+            )
+            data = {**profile, "kind": "chat", "base": base + "/"}
+            self.assertEqual(
+                await self.providers.discover(data), ["vendor/chat", "second"]
+            )
+            await self.providers.discover({**data, "key": "new-key"})
+            await self.providers.discover(
+                {**data, "base": str(server.make_url("/other"))}
+            )
+            with self.assertRaisesRegex(ValueError, "HTTP 302"):
+                await self.providers.discover(
+                    {
+                        **data,
+                        "base": str(server.make_url("/redirect")),
+                        "key": "new-key",
+                    }
+                )
+            self.assertEqual(
+                requests,
+                [
+                    ("/gateway/v1/models", "Bearer saved-test-key"),
+                    ("/gateway/v1/models", "Bearer new-key"),
+                    ("/other/models", None),
+                    ("/redirect/models", "Bearer new-key"),
+                ],
+            )
+            self.assertEqual(
+                self.providers.profile(profile["id"])["model"], "saved-model"
+            )
