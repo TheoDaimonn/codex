@@ -122,7 +122,9 @@ def smoke(binary, browser_channel=None):
         native = root / "codex"
         native.mkdir()
         (native / "config.toml").write_text(
-            'model_provider="fixture"\nmodel="gpt-6.2-sol"\n[analytics]\nenabled=false\n[model_providers.fixture]\nname="fixture"\nwire_api="responses"\n'
+            'model_provider="fixture"\nmodel="gpt-6.2-sol"\n[analytics]\nenabled=false\n'
+            '[features]\nplugins=false\n'
+            '[model_providers.fixture]\nname="fixture"\nwire_api="responses"\n'
             f'base_url="http://127.0.0.1:{fixture.server_port}/v1"\nenv_key="SOFIA_FIXTURE_KEY"\n'
             f'model_catalog_url="http://127.0.0.1:{fixture.server_port}/v1/models"\n',
             encoding="utf-8",
