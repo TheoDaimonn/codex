@@ -47,11 +47,14 @@ class Providers:
             PRIMARY KEY(profile,unit));
         CREATE TABLE IF NOT EXISTS gemini_signatures(call_id TEXT PRIMARY KEY,signature TEXT NOT NULL);
         """)
-        if "pending" not in {
-            r[1] for r in self.db.execute("PRAGMA table_info(providers)")
-        }:
+        columns = {r[1] for r in self.db.execute("PRAGMA table_info(providers)")}
+        if "pending" not in columns:
             self.db.execute(
                 "ALTER TABLE providers ADD COLUMN pending INTEGER NOT NULL DEFAULT 0"
+            )
+        if "connection" not in columns:
+            self.db.execute(
+                "ALTER TABLE providers ADD COLUMN connection TEXT NOT NULL DEFAULT ''"
             )
         self.google = GoogleSubscription(self)
         self.db.execute(
@@ -89,7 +92,7 @@ class Providers:
         return [
             dict(row)
             for row in self.db.execute(
-                "SELECT id,label,kind,base,model,pool,version,pending FROM providers ORDER BY label,id"
+                "SELECT id,label,kind,base,model,pool,version,pending,connection FROM providers ORDER BY label,id"
             )
         ]
 
@@ -106,6 +109,16 @@ class Providers:
         if not row:
             raise KeyError(ident)
         return dict(row)
+
+    def connection_profiles(self, row):
+        connection = row["connection"] or row["id"]
+        return [
+            dict(member)
+            for member in self.db.execute(
+                "SELECT * FROM providers WHERE id=? OR connection=? ORDER BY id",
+                (connection, connection),
+            )
+        ]
 
     @staticmethod
     def endpoint_fields(data):
@@ -219,6 +232,8 @@ class Providers:
         return list(ids)
 
     async def save(self, data):
+        if "models" in data:
+            return await self.save_connection(data)
         kind, base, model, label = self.fields(data)
         ident = data.get("id") or str(uuid4())
         prev = self.profile(ident) if data.get("id") else None
@@ -263,21 +278,118 @@ class Providers:
                 (self.alias(ident, model), pool),
             )
             if prev and prev["model"] != model:
-                old_alias = self.alias(ident, prev["model"])
-                new_alias = self.alias(ident, model)
-                self.db.execute(
-                    "DELETE FROM routes WHERE profile='sofia' AND model=?",
-                    (old_alias,),
-                )
-                self.db.execute(
-                    "UPDATE settings SET value=? WHERE key='cron_model' AND value=?",
-                    (new_alias, old_alias),
-                )
-                self.db.execute(
-                    "UPDATE schedules SET model=?,version=version+1,updated=? WHERE model=? AND state!='deleted'",
-                    (new_alias, time.time(), old_alias),
-                )
+                self.rename_model_route(ident, prev["model"], model)
         return {"id": ident, "version": version + 1}
+
+    def rename_model_route(self, ident, old_model, model):
+        old_alias, new_alias = self.alias(ident, old_model), self.alias(ident, model)
+        self.db.execute(
+            "DELETE FROM routes WHERE profile='sofia' AND model=?", (old_alias,)
+        )
+        self.db.execute(
+            "UPDATE settings SET value=? WHERE key='cron_model' AND value=?",
+            (new_alias, old_alias),
+        )
+        self.db.execute(
+            "UPDATE schedules SET model=?,version=version+1,updated=? WHERE model=? AND state!='deleted'",
+            (new_alias, time.time(), old_alias),
+        )
+
+    async def save_connection(self, data):
+        submitted = data["models"]
+        if not isinstance(submitted, list) or not submitted:
+            raise ValueError("Выберите хотя бы одну модель.")
+        models = dict.fromkeys(
+            profile_field({"model": model}, "model", MODEL_ID_LIMIT)
+            for model in submitted
+        )
+        if "" in models:
+            raise ValueError("Введите непустой ID модели.")
+        kind, base, _, label = self.fields({**data, "model": next(iter(models))})
+        prev = self.profile(data["id"]) if data.get("id") else None
+        if prev and (
+            prev["version"] != data.get("version") or prev["kind"] == "antigravity"
+        ):
+            raise ValueError("Подключение изменилось. Обнови список.")
+        old_rows = self.connection_profiles(prev) if prev else []
+        connection = (prev["connection"] or prev["id"]) if prev else str(uuid4())
+        default_pool = prev["pool"] if prev else connection
+        pool = profile_field({"pool": default_pool, **data}, "pool", 200) or connection
+        key = profile_field(data, "key", 8192)
+        if prev and prev["pending"] and not key and data.get("keyless") is not True:
+            raise ValueError("Введите API-ключ или подтвердите работу без ключа.")
+        if prev and prev["base"] != base and prev["secret"] and not key:
+            raise ValueError("Для нового адреса введите ключ заново.")
+        reference = prev["secret"] if prev and prev["base"] == base else ""
+        if key:
+            reference = str(uuid4())
+            try:
+                await asyncio.to_thread(
+                    self.vault.set_password, self.service, reference, key
+                )
+            except keyring.errors.KeyringError:
+                raise ValueError("Системное хранилище ключей недоступно.") from None
+        saved = {}
+        try:
+            with self.db:
+                if (
+                    prev
+                    and self.connection_profiles(self.profile(prev["id"])) != old_rows
+                ):
+                    raise ValueError("Подключение изменилось. Обнови список.")
+                by_model = {row["model"]: row for row in old_rows}
+                if key and prev and prev["secret"] and prev["base"] == base:
+                    self.db.execute(
+                        "UPDATE providers SET secret=?,version=version+1 WHERE secret=? AND base=?",
+                        (reference, prev["secret"], base),
+                    )
+                for model in models:
+                    old = by_model.pop(model, None)
+                    if (
+                        not saved
+                        and prev
+                        and prev["pending"]
+                        and prev["model"] not in models
+                    ):
+                        old = by_model.pop(prev["model"])
+                        self.rename_model_route(old["id"], old["model"], model)
+                    ident = old["id"] if old else str(uuid4())
+                    if not old_rows and not saved:
+                        ident = connection
+                    version = 1 + (old["version"] if old else 0)
+                    self.db.execute(
+                        """INSERT INTO providers(id,label,kind,base,model,secret,pool,version,pending,connection)
+                           VALUES(?,?,?,?,?,?,?,?,0,?)
+                           ON CONFLICT(id) DO UPDATE SET label=excluded.label,kind=excluded.kind,base=excluded.base,model=excluded.model,
+                           secret=excluded.secret,pool=excluded.pool,version=excluded.version,pending=0,connection=excluded.connection""",
+                        (
+                            ident,
+                            label,
+                            kind,
+                            base,
+                            model,
+                            reference,
+                            pool,
+                            version,
+                            connection,
+                        ),
+                    )
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO routes(profile,model,pool) VALUES('sofia',?,?)",
+                        (self.alias(ident, model), pool),
+                    )
+                    saved[model] = {"id": ident, "version": version}
+                for removed in by_model.values():
+                    self.delete_profile(removed)
+        except Exception:
+            if key:
+                await self.release_key(reference)
+            raise
+        for removed in by_model.values():
+            self.last_usage.pop(removed["id"], None)
+        for secret in {row["secret"] for row in old_rows} - {reference}:
+            await self.release_key(secret)
+        return {"models": saved}
 
     def add_model(self, args):
         source_id = args.get("source_id")
@@ -291,20 +403,24 @@ class Providers:
                 {
                     **source,
                     "model": args["model"],
-                    "label": args.get("label") or args["model"],
+                    "label": (
+                        source["label"] if source["connection"] else args.get("label")
+                    )
+                    or args["model"],
                 }
             )
             secret, pool, pending = source["secret"], source["pool"], 0
+            connection = source["connection"]
         else:
             kind, base, model, label = self.fields(
                 {**args, "label": args.get("label") or args["model"]}
             )
-            secret, pool, pending = "", "", 1
+            secret, pool, pending, connection = "", "", 1, ""
         with self.db:
             if source_id:
                 found = self.db.execute(
-                    "SELECT id FROM providers WHERE kind=? AND base=? AND model=? AND secret=? AND pool=? AND pending=0 ORDER BY id LIMIT 1",
-                    (kind, base, model, secret, pool),
+                    "SELECT id FROM providers WHERE kind=? AND base=? AND model=? AND secret=? AND pool=? AND connection=? AND pending=0 ORDER BY id LIMIT 1",
+                    (kind, base, model, secret, pool, connection),
                 ).fetchone()
             else:
                 found = self.db.execute(
@@ -315,9 +431,24 @@ class Providers:
                 return found["id"]
             ident = str(uuid4())
             self.db.execute(
-                "INSERT INTO providers(id,label,kind,base,model,secret,pool,version,pending) VALUES(?,?,?,?,?,?,?,1,?)",
-                (ident, label, kind, base, model, secret, pool or ident, pending),
+                "INSERT INTO providers(id,label,kind,base,model,secret,pool,version,pending,connection) VALUES(?,?,?,?,?,?,?,1,?,?)",
+                (
+                    ident,
+                    label,
+                    kind,
+                    base,
+                    model,
+                    secret,
+                    pool or ident,
+                    pending,
+                    connection,
+                ),
             )
+            if connection:
+                self.db.execute(
+                    "UPDATE providers SET version=version+1 WHERE connection=? AND id!=?",
+                    (connection, ident),
+                )
             if not pending:
                 self.db.execute(
                     "INSERT INTO routes VALUES('sofia',?,?)",
@@ -325,41 +456,55 @@ class Providers:
                 )
         return ident
 
-    async def remove(self, ident, version):
+    async def remove(self, ident, version, *, connection=False):
         row = self.profile(ident)
         if row["version"] != version:
             raise ValueError("Подключение изменилось. Обнови список.")
-        alias = self.alias(ident, row["model"])
+        members = self.connection_profiles(row) if connection else [row]
         with self.db:
-            self.db.execute("DELETE FROM google_models WHERE profile=?", (ident,))
-            self.db.execute(
-                "DELETE FROM settings WHERE key=?", ("google_effort:" + ident,)
-            )
-            self.db.execute("DELETE FROM provider_windows WHERE profile=?", (ident,))
-            self.db.execute(
-                "DELETE FROM routes WHERE profile='sofia' AND model=?", (alias,)
-            )
-            self.db.execute(
-                "UPDATE schedules SET model='',version=version+1 WHERE model=?",
-                (alias,),
-            )
-            self.db.execute(
-                "UPDATE settings SET value='' WHERE (key='cron_model' AND value=?) OR (key='active_provider' AND value=?)",
-                (alias, ident),
-            )
-            self.db.execute("DELETE FROM providers WHERE id=?", (ident,))
-        self.last_usage.pop(ident, None)
+            for member in members:
+                self.delete_profile(member)
+            if not connection and row["connection"]:
+                self.db.execute(
+                    "UPDATE providers SET version=version+1 WHERE connection=?",
+                    (row["connection"],),
+                )
+        for member in members:
+            self.last_usage.pop(member["id"], None)
+        for secret in {member["secret"] for member in members}:
+            await self.release_key(secret)
+
+    def delete_profile(self, row):
+        ident = row["id"]
+        alias = self.alias(ident, row["model"])
+        self.db.execute("DELETE FROM google_models WHERE profile=?", (ident,))
+        self.db.execute("DELETE FROM settings WHERE key=?", ("google_effort:" + ident,))
+        self.db.execute("DELETE FROM provider_windows WHERE profile=?", (ident,))
+        self.db.execute(
+            "DELETE FROM routes WHERE profile='sofia' AND model=?", (alias,)
+        )
+        self.db.execute(
+            "UPDATE schedules SET model='',version=version+1 WHERE model=?",
+            (alias,),
+        )
+        self.db.execute(
+            "UPDATE settings SET value='' WHERE (key='cron_model' AND value=?) OR (key='active_provider' AND value=?)",
+            (alias, ident),
+        )
+        self.db.execute("DELETE FROM providers WHERE id=?", (ident,))
+
+    async def release_key(self, reference):
         if (
-            row["secret"]
+            reference
             and not self.db.execute(
-                "SELECT 1 FROM providers WHERE secret=?", (row["secret"],)
+                "SELECT 1 FROM providers WHERE secret=?", (reference,)
             ).fetchone()
         ):
             try:
                 await asyncio.to_thread(
-                    self.vault.delete_password, self.service, row["secret"]
+                    self.vault.delete_password, self.service, reference
                 )
-            except keyring.errors.PasswordDeleteError:
+            except keyring.errors.KeyringError:
                 pass
 
     def select(self, ident):

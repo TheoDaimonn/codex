@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestServer
 from sofia.chat_models import ChatModels
 from sofia.model_settings import ModelSettings
 from sofia.providers import Providers
+from sofia.schedules import ANNUAL
 from sofia.store import Store
 from tests.test_devices import MemoryVault
 
@@ -90,8 +91,8 @@ class ProfileAccess(unittest.IsolatedAsyncioTestCase):
             self.models.action({"operation": "select", "id": draft["id"]})
         profile = self.providers.profiles()[0]
         with self.assertRaises(ValueError):
-            await self.providers.save(profile)
-        await self.providers.save({**profile, "keyless": True, "model": "ready"})
+            await self.providers.save({**profile, "models": ["ready"]})
+        await self.providers.save({**profile, "keyless": True, "models": ["ready"]})
         self.assertEqual(
             self.store.routing.ranked("sofia")[0]["model"],
             self.store.setting("cron_model"),
@@ -100,6 +101,74 @@ class ProfileAccess(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.providers.choice()["model"], self.providers.alias(draft["id"], "ready")
         )
+
+    async def test_connection_keeps_access_and_routes_when_its_models_change(self):
+        data = {
+            "kind": "responses",
+            "base": "https://provider.invalid/v1",
+            "label": "My gateway",
+            "pool": "shared",
+        }
+        source = await self.providers.save(
+            {**data, "model": "old", "key": "fixture-key"}
+        )
+        old = source["id"]
+        route = self.providers.alias(old, "old")
+        self.providers.select(old)
+        annual = self.store.schedules.get(ANNUAL)
+        self.models.action(
+            {
+                "operation": "cron",
+                "id": old,
+                "schedule_id": ANNUAL,
+                "version": annual["version"],
+            }
+        )
+        self.models.action({"operation": "cron", "id": old})
+        saved = await self.providers.save(
+            {**data, **source, "models": ["old", "another", "old"]}
+        )
+        other = saved["models"]["another"]["id"]
+        self.assertEqual(saved["models"]["old"]["id"], old)
+        self.assertEqual(self.providers.choice()["model"], route)
+        self.assertEqual(self.store.setting("cron_model"), route)
+        self.assertEqual(self.store.schedules.get(ANNUAL)["model"], route)
+        self.assertEqual(
+            await self.providers.read_key(self.providers.profile(other)), "fixture-key"
+        )
+        self.assertEqual(self.providers.profile(other)["pool"], "shared")
+        self.assertEqual(len(self.providers.vault.values), 1)
+
+        args = {"operation": "add", "source_id": other, "model": "via-telegram"}
+        added = self.models.action(args)["id"]
+        self.assertEqual(self.models.action(args)["id"], added)
+        with self.assertRaisesRegex(ValueError, "изменилось"):
+            await self.providers.save(
+                {**data, **saved["models"]["old"], "models": ["old"]}
+            )
+
+        version = self.providers.profile(other)["version"]
+        remaining = await self.providers.save(
+            {
+                **data,
+                "id": other,
+                "version": version,
+                "models": ["another", "via-telegram"],
+            }
+        )
+        self.assertEqual(remaining["models"]["via-telegram"]["id"], added)
+        self.assertEqual(self.providers.choice(), {})
+        self.assertEqual(self.store.setting("cron_model"), "")
+        self.assertEqual(self.store.schedules.get(ANNUAL)["model"], "")
+        self.assertEqual(len(self.providers.vault.values), 1)
+        standalone = await self.providers.save({**data, "model": "independent"})
+        await self.providers.remove(
+            other, remaining["models"]["another"]["version"], connection=True
+        )
+        self.assertEqual(
+            [p["id"] for p in self.providers.profiles()], [standalone["id"]]
+        )
+        self.assertFalse(self.providers.vault.values)
 
     async def test_catalog_uses_the_model_endpoint_and_bounds_saved_credentials(self):
         requests = []

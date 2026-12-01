@@ -21,6 +21,7 @@ from .desktop import default_codex, desktop_error, desktop_identity, open_deskto
 from .drive import DeviceSync
 from .goals import goal_action
 from .identity import Identity
+from .providers import CATALOG_LIMIT
 from .rpc import RpcError
 from .store import Store
 from .telegram import BotError, Telegram
@@ -167,10 +168,12 @@ def application(coordinator, bot):
         return stream
 
     async def action(request):
+        op = request.match_info["operation"]
+        if op == "provider":
+            request = request.clone(client_max_size=CATALOG_LIMIT + 64 * 1024)
         data = await request.json()
         if not isinstance(data, dict):
             return web.json_response({"error": "Ожидался JSON-объект."}, status=400)
-        op = request.match_info["operation"]
         if op == "workspace":
             if data.get("operation") == "browse":
                 return web.json_response(folders(store, coordinator.cwd, data))
@@ -262,7 +265,7 @@ def application(coordinator, bot):
                     headers={"Cache-Control": "no-store"},
                 )
             if command == "delete":
-                await profiles.remove(data["id"], data["version"])
+                await profiles.remove(data["id"], data["version"], connection=data.get("connection") is True)
                 coordinator.wake()
             elif command == "select":
                 ident = data.get("id", "")

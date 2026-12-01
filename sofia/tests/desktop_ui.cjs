@@ -208,13 +208,37 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
     await form.getByLabel("Базовый URL API").fill(providerUrl);
     await form.getByLabel("API-ключ").fill("fixture-only");
     await form.getByLabel("API-ключ").press("Tab");
-    const modelList = form.getByLabel("Модель из каталога", { exact: true });
-    await modelList.selectOption("fixture-model");
+    const modelBox = (id) =>
+      form.getByRole("checkbox", { name: id, exact: true });
+    await modelBox("fixture-model").check();
+    const filter = form.getByLabel("Поиск модели");
+    await filter.fill("alternative");
+    await button("Выбрать найденные", form).click();
+    await form.getByText("Выбрано моделей: 2", { exact: true }).waitFor();
+    await filter.clear();
+    assert.ok(await modelBox("fixture-model").isChecked());
+    assert.ok(await modelBox("fixture-alternative").isChecked());
+    assert.equal(
+      await form
+        .getByLabel("API-ключ")
+        .evaluate((input) =>
+          getComputedStyle(input).getPropertyValue("-webkit-text-security"),
+        ),
+      "disc",
+    );
+    await shot("provider-editor");
     await button("Сохранить", form).click();
     await page.getByRole("heading", { name: "Тестовый сервер" }).waitFor();
+    await page
+      .getByText("OpenAI Responses · Моделей: 2", { exact: true })
+      .waitFor();
     await shot("settings");
     await nav("chat");
     await button("Выбрать модель").click();
+    await page
+      .locator("#composer-options button")
+      .filter({ hasText: "fixture-alternative" })
+      .waitFor();
     await page
       .locator("#composer-options button")
       .filter({ hasText: "fixture-model" })
@@ -230,8 +254,9 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
       .locator("#profile-list .card")
       .filter({ hasText: "Тестовый сервер" });
     await button("Изменить", card).click();
-    await modelList.waitFor();
-    assert.equal(await modelList.inputValue(), "fixture-model");
+    await modelBox("fixture-model").waitFor();
+    assert.ok(await modelBox("fixture-model").isChecked());
+    assert.ok(await modelBox("fixture-alternative").isChecked());
     await form
       .getByLabel("Базовый URL API")
       .fill(new URL("/unsupported", providerUrl).href);
@@ -240,11 +265,53 @@ const [url, folder, out, providerUrl] = process.argv.slice(2);
       .getByRole("status")
       .getByText(/HTTP 404/)
       .waitFor();
+    assert.ok(await modelBox("fixture-model").isChecked());
+    assert.ok(await modelBox("fixture-alternative").isChecked());
+    await button("Отменить", form).click();
+
+    await page.setViewportSize({ width: 320, height: 650 });
+    await button("Изменить", card).click();
+    await form.getByText("Моделей на сервере: 2", { exact: true }).waitFor();
+    await noOverflow();
+    const body = form.locator(".provider-form-body");
+    assert.ok(await body.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+    const footer = button("Сохранить", form);
+    const box = await footer.boundingBox();
+    assert.ok(box.y + box.height <= 650);
+    await shot("mobile-provider-editor");
+    await page.keyboard.press("Escape");
+    await form.waitFor({ state: "hidden" });
+    await button("Изменить", card).and(page.locator(":focus")).waitFor();
+    await page.setViewportSize({ width: 1360, height: 840 });
+    await button("Изменить", card).click();
+    await modelBox("fixture-alternative").uncheck();
+    await form.getByLabel("ID модели вручную").fill("manual/custom-model");
+    await button("Добавить", form).click();
+    assert.ok(await modelBox("manual/custom-model").isChecked());
+    await button("Сохранить", form).click();
+    await form.waitFor({ state: "hidden" });
+    await card
+      .locator("select option")
+      .filter({ hasText: "manual/custom-model" })
+      .waitFor({ state: "attached" });
     assert.equal(
-      await form.getByLabel("Модель", { exact: true }).inputValue(),
-      "fixture-model",
+      await card
+        .locator("select option")
+        .filter({ hasText: "fixture-alternative" })
+        .count(),
+      0,
     );
-    await button("Отменить", page.locator("#profile-editor")).click();
+    await nav("chat");
+    await page
+      .locator("#model-name")
+      .getByText("fixture-model", { exact: true })
+      .waitFor();
+    await button("Выбрать модель").click();
+    await page
+      .locator("#composer-options button")
+      .filter({ hasText: "manual/custom-model" })
+      .waitFor();
+    await button("Настройки подключений").click();
     page.once("dialog", (d) => d.accept());
     await button("Удалить подключение", card).click();
     await card.waitFor({ state: "detached" });

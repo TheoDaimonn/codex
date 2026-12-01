@@ -33,36 +33,67 @@ async function profilesList() {
       () => pick(""),
     ),
   );
-  for (const p of profiles) {
+  const connections = new Map();
+  for (const profile of profiles) {
+    const id = profile.connection || profile.id;
+    if (!connections.has(id)) connections.set(id, []);
+    connections.get(id).push(profile);
+  }
+  for (const [id, members] of connections) {
+    const p = members.find((member) => member.id === id) || members[0];
+    const current = members.find((member) => member.id === active) || p;
     const row = node("section", undefined, "card");
+    const actions = node("div", undefined, "actions connection-actions");
     row.append(
       node("h2", p.label),
-      node("p", providerTypes[p.kind] + " · " + p.model),
+      node(
+        "p",
+        providerTypes[p.kind] +
+          " · " +
+          (members.length > 1 ? `Моделей: ${members.length}` : p.model),
+      ),
     );
-    if (p.pending)
-      row.append(
-        node("p", "Ожидает настройки доступа"),
-        graphButton("Завершить подключение", () => editProvider(p)),
-      );
-    else
-      row.append(
-        graphButton(active === p.id ? "✓ Выбрана" : "Выбрать", () =>
-          pick(p.id),
+    if (p.pending) {
+      row.append(node("p", "Ожидает настройки доступа"));
+      actions.append(
+        button("Завершить подключение", (event) =>
+          editProvider(p, members, event.currentTarget),
         ),
-        ...(p.kind === "antigravity"
-          ? []
-          : [graphButton("Изменить", () => editProvider(p))]),
       );
-    row.append(
+    } else {
+      const chooser = node("select");
+      for (const member of members)
+        chooser.add(new Option(member.model, member.id));
+      chooser.value = current.id;
+      const choose = graphButton("Выбрать", () => pick(chooser.value));
+      chooser.onchange = () => {
+        choose.textContent = chooser.value === active ? "✓ Выбрана" : "Выбрать";
+        choose.disabled = chooser.value === active;
+      };
+      chooser.onchange();
+      if (members.length > 1) actions.append(labeled("Модель", chooser));
+      actions.append(choose);
+      if (p.kind !== "antigravity")
+        actions.append(
+          button("Изменить", (event) =>
+            editProvider(p, members, event.currentTarget),
+          ),
+        );
+    }
+    actions.append(
       graphButton("Удалить подключение", async () => {
         if (!confirm("Удалить подключение «" + p.label + "» из Сони?")) return;
-        await profileCall("delete", { id: p.id, version: p.version });
-        el("profile-editor").replaceChildren();
+        await profileCall("delete", {
+          id: p.id,
+          version: p.version,
+          connection: true,
+        });
         await profilesList();
         await refresh();
       }),
     );
-    const windows = limits.filter((w) => w.profile === p.id);
+    row.append(actions);
+    const windows = limits.filter((w) => w.profile === current.id);
     for (const w of windows)
       row.append(
         node(
@@ -79,14 +110,14 @@ async function profilesList() {
       );
     if (!windows.length)
       row.append(node("small", "Провайдер пока не передал остаток квоты."));
-    if (usage[p.id])
+    if (usage[current.id])
       row.append(
         node(
           "p",
           "Последний запрос · " +
-            usage[p.id].input_tokens +
+            usage[current.id].input_tokens +
             " входных и " +
-            usage[p.id].output_tokens +
+            usage[current.id].output_tokens +
             " выходных токенов.",
         ),
       );
@@ -114,69 +145,170 @@ async function profilesList() {
     }),
   );
 }
-function editProvider(profile) {
-  const form = node("form", undefined, "card");
+function editProvider(profile, members, opener) {
+  const dialog = el("profile-editor");
+  const form = node("form", undefined, "provider-form");
+  const body = node("div", undefined, "provider-form-body");
+  const fields = node("div", undefined, "provider-fields");
+  const catalogSection = node("section", undefined, "provider-catalog");
+  const heading = node(
+    "h2",
+    profile ? "Изменить подключение" : "Новое подключение",
+  );
+  heading.id = "provider-editor-title";
+
   const label = node("input"),
-    model = node("input"),
     base = node("input"),
-    key = node("input"),
-    pool = node("input");
-  const picker = node("select");
-  const modelField = labeled("Модель", model);
-  const pickerField = labeled("Модель из каталога", picker);
-  const catalogStatus = node("p", undefined, "meta");
-  catalogStatus.setAttribute("role", "status");
+    key = node("input", undefined, "provider-key"),
+    pool = node("input"),
+    keyless = node("input"),
+    search = node("input"),
+    manual = node("input");
   const kind = selectOptions(
     Object.fromEntries(
       Object.entries(providerTypes).filter(([k]) => k !== "antigravity"),
     ),
     profile?.kind || "responses",
   );
-  const keyless = node("input");
-  keyless.type = "checkbox";
   label.required = true;
+  label.autofocus = true;
   label.value = profile?.label || "";
-  model.value = profile?.model || "";
   base.type = "url";
   base.placeholder = "https://api.openai.com/v1";
   base.value = profile?.base || "";
-  key.type = "password";
-  key.autocomplete = "off";
-  pool.value = profile?.pool || "";
+  key.type = CSS.supports("-webkit-text-security", "disc")
+    ? "text"
+    : "password";
+  key.autocomplete = key.type === "text" ? "off" : "new-password";
+  key.spellcheck = false;
+  key.autocapitalize = "none";
+  pool.value =
+    profile && profile.pool !== (profile.connection || profile.id)
+      ? profile.pool
+      : "";
+  const advanced = node("details", undefined, "provider-advanced");
+  advanced.open = !!pool.value;
+  advanced.append(
+    node("summary", "Дополнительные настройки"),
+    labeled("Общий пул квоты (необязательно)", pool),
+  );
+  keyless.type = "checkbox";
+  search.type = "search";
+  search.placeholder = "Фильтр по ID модели";
+  manual.autocomplete = "off";
+  manual.spellcheck = false;
+  manual.maxLength = 163;
+  manual.placeholder = "vendor/model-id";
+
+  const modelList = node("div", undefined, "provider-model-list");
+  modelList.setAttribute("role", "group");
+  modelList.setAttribute("aria-label", "Доступные модели");
+  const count = node("p", undefined, "provider-selection-count");
+  count.setAttribute("aria-live", "polite");
+  const status = node("p", undefined, "meta");
+  status.setAttribute("role", "status");
+  const error = node("p", undefined, "provider-form-error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
   const openAI = () => kind.value === "responses" || kind.value === "chat";
   const retry = graphButton("Загрузить модели", loadCatalog);
-  const toggle = graphButton("Ввести ID вручную", () =>
-    chooseFromCatalog(pickerField.hidden),
-  );
-  const catalogActions = node("div", undefined, "actions");
-  catalogActions.append(retry, toggle);
-  let catalogRevision = 0;
+  const mark = button("Выбрать все", () => changeVisible(true));
+  const unmark = button("Снять отметки", () => changeVisible(false));
+  const bulk = node("div", undefined, "provider-bulk");
+  bulk.append(mark, unmark);
+  const manualRow = node("div", undefined, "provider-manual");
+  const addManual = button("Добавить", addModelId);
+  addManual.disabled = true;
+  manualRow.append(labeled("ID модели вручную", manual), addManual);
 
-  function chooseFromCatalog(enabled) {
-    pickerField.hidden = !enabled;
-    picker.required = enabled;
-    modelField.hidden = enabled;
-    model.required = !enabled;
-    toggle.textContent = enabled ? "Ввести ID вручную" : "Выбрать из каталога";
+  const known = new Set(members.map((member) => member.model));
+  const selected = new Set(known);
+  let catalog = [],
+    catalogRevision = 0,
+    saving = false;
+
+  function updateSelection() {
+    count.textContent = "Выбрано моделей: " + selected.size;
+    const boxes = Array.from(modelList.querySelectorAll("input"));
+    mark.disabled = boxes.every((box) => box.checked);
+    unmark.disabled = boxes.every((box) => !box.checked);
+    mark.textContent = search.value.trim()
+      ? "Выбрать найденные"
+      : "Выбрать все";
+  }
+
+  function changeVisible(checked) {
+    for (const box of modelList.querySelectorAll("input")) {
+      box.checked = checked;
+      if (checked) selected.add(box.value);
+      else selected.delete(box.value);
+    }
+    updateSelection();
+  }
+
+  function renderModels() {
+    const query = search.value.trim().toLowerCase();
+    const available = new Set([...known, ...catalog]);
+    const options = document.createDocumentFragment();
+    for (const model of available) {
+      if (!model.toLowerCase().includes(query)) continue;
+      const option = node("label", undefined, "provider-model-option");
+      const check = node("input");
+      check.type = "checkbox";
+      check.value = model;
+      check.checked = selected.has(model);
+      check.onchange = () => {
+        if (check.checked) selected.add(model);
+        else selected.delete(model);
+        updateSelection();
+      };
+      option.append(check, node("span", model));
+      options.append(option);
+    }
+    if (!options.childNodes.length)
+      options.append(
+        node(
+          "p",
+          query
+            ? "Модели не найдены."
+            : "Загрузите каталог или добавьте ID вручную.",
+          "meta",
+        ),
+      );
+    modelList.replaceChildren(options);
+    updateSelection();
+  }
+
+  function addModelId() {
+    const model = manual.value.trim();
+    if (!model) return;
+    known.add(model);
+    selected.add(model);
+    manual.value = "";
+    search.value = "";
+    addManual.disabled = true;
+    renderModels();
+    manual.focus();
   }
 
   function clearCatalog() {
     catalogRevision += 1;
-    chooseFromCatalog(false);
-    picker.replaceChildren();
-    toggle.hidden = true;
-    catalogActions.hidden = !openAI();
+    catalog = [];
+    retry.hidden = !openAI();
     retry.disabled = !base.value || !base.validity.valid;
-    catalogStatus.textContent = openAI()
+    status.textContent = openAI()
       ? "Список моделей загрузится после ввода адреса и ключа."
       : "";
+    renderModels();
   }
 
   async function loadCatalog() {
     if (!openAI() || !base.value || !base.validity.valid) return;
     const revision = ++catalogRevision;
+    const stillCurrent = () =>
+      revision === catalogRevision && dialog.open && form.isConnected;
     retry.disabled = true;
-    catalogStatus.textContent = "Загружаю список моделей…";
+    status.textContent = "Загружаю список моделей…";
     try {
       const { models } = await profileCall("discover", {
         id: profile?.id,
@@ -185,41 +317,34 @@ function editProvider(profile) {
         base: base.value,
         key: key.value,
       });
-      if (revision !== catalogRevision || !form.isConnected) return;
-      picker.replaceChildren(
-        new Option("Выбрать модель", ""),
-        ...models.map((id) => new Option(id, id)),
-      );
-      const current = model.value.trim();
-      picker.value = models.includes(current) ? current : "";
-      toggle.hidden = models.length === 0;
-      chooseFromCatalog(models.length > 0 && (!current || !!picker.value));
-      catalogStatus.textContent = models.length
-        ? "Моделей на сервере · " + models.length
-        : "Сервер вернул пустой список. Можно ввести ID модели вручную.";
+      if (!stillCurrent()) return;
+      catalog = models;
+      renderModels();
+      status.textContent = models.length
+        ? "Моделей на сервере: " + models.length
+        : "Сервер вернул пустой каталог. Можно добавить ID вручную.";
     } catch (err) {
-      if (revision !== catalogRevision || !form.isConnected) return;
-      chooseFromCatalog(false);
-      picker.replaceChildren();
-      toggle.hidden = true;
-      catalogStatus.textContent =
-        err.message + " Можно ввести ID модели вручную.";
+      if (!stillCurrent()) return;
+      status.textContent = err.message + " Можно добавить ID вручную.";
     } finally {
-      if (revision === catalogRevision && form.isConnected)
-        retry.disabled = false;
+      if (stillCurrent()) retry.disabled = false;
     }
   }
 
-  picker.onchange = () => {
-    if (picker.value) model.value = picker.value;
+  search.oninput = renderModels;
+  search.onkeydown = (event) => {
+    if (event.key === "Enter") event.preventDefault();
   };
-  for (const field of [base, key, kind]) {
-    field.oninput = clearCatalog;
-    field.onchange = loadCatalog;
-  }
+  manual.oninput = () => (addManual.disabled = !manual.value.trim());
+  manual.onkeydown = (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    addModelId();
+  };
+  base.oninput = key.oninput = kind.oninput = clearCatalog;
+  base.onchange = key.onchange = kind.onchange = loadCatalog;
   key.onpaste = () => setTimeout(loadCatalog, 0);
-  form.append(
-    node("h2", profile ? "Изменить подключение" : "Новое подключение"),
+  fields.append(
     labeled("Название", label),
     labeled("Протокол", kind),
     labeled("Базовый URL API", base),
@@ -230,16 +355,45 @@ function editProvider(profile) {
     ...(profile?.pending
       ? [labeled("Этот сервер работает без ключа", keyless)]
       : []),
-    pickerField,
-    modelField,
-    catalogStatus,
-    catalogActions,
-    labeled("Общий пул квоты (необязательно)", pool),
-    node("button", "Сохранить", "primary"),
-    graphButton("Отменить", () => el("profile-editor").replaceChildren()),
+    advanced,
   );
+  catalogSection.append(
+    node("h3", "Модели"),
+    retry,
+    status,
+    labeled("Поиск модели", search),
+    bulk,
+    modelList,
+    manualRow,
+  );
+  body.append(fields, catalogSection);
+  const footer = node("footer", undefined, "provider-footer");
+  const actions = node("div", undefined, "actions");
+  const save = node("button", "Сохранить", "primary");
+  const cancel = button("Отменить", () => dialog.close());
+  actions.append(cancel, save);
+  footer.append(error, count, actions);
+  form.append(heading, body, footer);
+  dialog.oncancel = (event) => {
+    if (saving) event.preventDefault();
+  };
+  dialog.onclose = () => {
+    if (!dialog.open) {
+      dialog.replaceChildren();
+      opener.focus({ preventScroll: true });
+    }
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    addModelId();
+    if (!selected.size) {
+      error.textContent = "Выберите хотя бы одну модель.";
+      error.hidden = false;
+      return;
+    }
+    saving = save.disabled = cancel.disabled = true;
+    error.hidden = true;
     try {
       await profileCall("save", {
         id: profile?.id,
@@ -247,23 +401,33 @@ function editProvider(profile) {
         label: label.value,
         kind: kind.value,
         base: base.value,
-        model: pickerField.hidden ? model.value : picker.value,
+        models: [...selected],
         key: key.value,
         keyless: keyless.checked,
         pool: pool.value,
       });
-      el("profile-editor").replaceChildren();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      return;
+    } finally {
+      saving = save.disabled = cancel.disabled = false;
+    }
+    dialog.close();
+    try {
       await profilesList();
+      await refresh();
     } catch (err) {
       notice(err.message);
     }
   };
-  el("profile-editor").replaceChildren(form);
+  dialog.replaceChildren(form);
   clearCatalog();
+  dialog.showModal();
   if (profile && !profile.pending) void loadCatalog();
-  label.focus();
 }
-el("profile-new").onclick = () => editProvider(null);
+el("profile-new").onclick = (event) =>
+  editProvider(null, [], event.currentTarget);
 
 let googleConnecting = false;
 el("google-subscription").onclick = async () => {

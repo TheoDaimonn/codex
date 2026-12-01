@@ -29,7 +29,9 @@ class Fixture(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != "Bearer fixture":
                 self.send_error(401)
                 return
-            catalog = {"data": [{"id": "test-provider/model"}]}
+            catalog = {
+                "data": [{"id": "test-provider/model"}, {"id": "test-provider/second"}]
+            }
         elif url.path == "/v1/models":
             if parse_qs(url.query).get("client_version") != [
                 self.server.client_version
@@ -132,9 +134,9 @@ def check_interface(url, label, custom_base, channel):
             key = form.get_by_label("API-ключ", exact=True)
             key.fill("fixture")
             key.press("Tab")
-            form.get_by_label("Модель из каталога", exact=True).select_option(
-                "test-provider/model"
-            )
+            for name in ("test-provider/model", "test-provider/second"):
+                form.get_by_role("checkbox", name=name, exact=True).check()
+            form.get_by_text("Выбрано моделей: 2", exact=True).wait_for()
         finally:
             browser.close()
 
