@@ -33,10 +33,13 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           CODEX_REPO_ROOT: ${{ github.workspace }}
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
           CARGO_INCREMENTAL: "0"
           LIBSQLITE3_FLAGS: SQLITE_DISABLE_INTRINSIC
         run: |
           git config --global core.longpaths true
+          python sofia/stage_v8_cargo.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/build_codex_package.py --target x86_64-pc-windows-msvc --cargo-profile dev-small --package-dir native-runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git diff --exit-code -- codex-rs/Cargo.lock
@@ -64,7 +67,7 @@ jobs:
           python-version: "3.12"
       - name: Build the per-user installer
         run: |
-          python -m pip install uv==0.9.9
+          python -m pip install uv==0.9.9 playwright==1.56.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --directory sofia --python 3.12 --locked --group package python package_desktop.py --runtime ../native-runtime
       - name: Install, check the installed catalog and conversation, restart and uninstall
@@ -73,13 +76,44 @@ jobs:
           $result = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
           if ($result.ExitCode -ne 0) { throw "Setup exited with $($result.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Sofia"
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($special in 'DesktopDirectory','Programs') {
+            $shortcut = Join-Path ([Environment]::GetFolderPath($special)) 'Sofia.lnk'
+            if (!(Test-Path $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne "$app\sofia.exe") {
+              throw "Missing or incorrect shortcut: $shortcut"
+            }
+          }
           $env:SOFIA_TEST_CODEX = "$app\native\runtime\bin\codex.exe"
           uv run --directory sofia --locked --group package python -c "from package_desktop import validate_runtime; import os,pathlib; validate_runtime(pathlib.Path(os.environ['SOFIA_TEST_CODEX']).parents[1])"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --directory sofia --locked python -m unittest tests.test_composer.ComposerTests.test_subscription_catalog_excludes_stale_config_and_chat_model
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python sofia/smoke_desktop.py "$app\sofia.exe"
+          python sofia/smoke_desktop.py "$app\sofia.exe" --browser-channel msedge
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Sofia.lnk'
+          $launch = 'http://127.0.0.1:47325/api/desktop'
+          Start-Process $shortcut
+          $coordinator = $null
+          try {
+            for ($attempt = 0; $attempt -lt 100; $attempt++) {
+              $coordinator = Get-NetTCPConnection -LocalPort 47325 -State Listen -ErrorAction SilentlyContinue
+              if ($coordinator) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            if (!$coordinator) {
+              Get-Content "$env:LOCALAPPDATA\sofia\startup.log"
+              throw 'The desktop shortcut did not start Sofia'
+            }
+            $identity = (Invoke-WebRequest $launch).Content
+            if ($identity -notmatch '^[a-f0-9]{64}$') { throw 'The shortcut opened an unexpected service' }
+            Start-Process $shortcut
+            Start-Sleep -Seconds 2
+            if ((Get-NetTCPConnection -LocalPort 47325 -State Listen).OwningProcess -ne $coordinator.OwningProcess) {
+              throw 'The desktop shortcut started a different coordinator'
+            }
+          } finally {
+            if ($coordinator) { taskkill /F /T /PID $coordinator.OwningProcess }
+          }
           $result = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
           if ($result.ExitCode -ne 0 -or (Test-Path "$app\sofia.exe")) { throw "Uninstall failed" }
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f

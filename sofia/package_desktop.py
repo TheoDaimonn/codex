@@ -11,11 +11,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from importlib.metadata import version
 from pathlib import Path
 
 import ladybug
+import tomllib
 
 PROJECT = Path(__file__).resolve().parent
 
@@ -133,9 +133,21 @@ def build(runtime, output):
             "ladybug",
         ]
         if sys.platform == "darwin":
-            cmd += ["--windowed", "--osx-bundle-identifier", "dev.sofia.desktop"]
+            cmd += [
+                "--windowed",
+                "--osx-bundle-identifier",
+                "dev.sofia.desktop",
+                "--icon",
+                str(PROJECT / "icons/sofia.icns"),
+            ]
         elif os.name == "nt":
-            cmd += ["--console", "--hide-console", "hide-early"]
+            cmd += [
+                "--console",
+                "--hide-console",
+                "hide-early",
+                "--icon",
+                str(PROJECT / "icons/sofia.ico"),
+            ]
         subprocess.run([*cmd, str(entry)], check=True, cwd=PROJECT)
         bundle = (
             staging / "dist" / ("sofia.app" if sys.platform == "darwin" else "sofia")
@@ -155,8 +167,9 @@ def build(runtime, output):
             plist = bundle / "Contents/Info.plist"
             properties = plistlib.loads(plist.read_bytes())
             properties.update(
-                CFBundleName="sofia",
-                CFBundleDisplayName="sofia",
+                CFBundleName="Соня",
+                CFBundleDisplayName="Соня",
+                LSUIElement=True,
                 CFBundleShortVersionString=release,
                 CFBundleVersion=release,
             )
@@ -177,8 +190,14 @@ def build(runtime, output):
                 os.environ["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe"
             )
             subprocess.run(
-                [iscc, f"/DBundleDir={bundle}", f"/DOutputDir={staging}",
-                 f"/DProductVersion={release}", PROJECT / "windows.iss"],
+                [
+                    iscc,
+                    f"/DBundleDir={bundle}",
+                    f"/DOutputDir={staging}",
+                    f"/DProductVersion={release}",
+                    f"/DSetupIcon={PROJECT / 'icons/sofia.ico'}",
+                    PROJECT / "windows.iss",
+                ],
                 check=True,
             )
         os.replace(archive, target)

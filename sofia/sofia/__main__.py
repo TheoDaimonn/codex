@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import sys
 import webbrowser
 from pathlib import Path
@@ -16,7 +17,7 @@ from aiohttp import ClientSession, web
 from . import PRODUCT_NAME, VERSION, artifacts
 from .antigravity import executable as google_cli
 from .coordinator import Coordinator
-from .desktop import default_codex
+from .desktop import default_codex, desktop_error, desktop_identity, open_desktop
 from .drive import DeviceSync
 from .goals import goal_action
 from .identity import Identity
@@ -83,6 +84,9 @@ def application(coordinator, bot):
     folder = Path(__file__).with_name("web")
     identity = Identity(store, bot.session, bot.service, coordinator.changed)
     sync = DeviceSync(coordinator, identity)
+
+    async def desktop(_):
+        return web.Response(text=desktop_identity(store.path.parent))
 
     async def sync_runtime(_):
         sync.open()
@@ -377,6 +381,7 @@ def application(coordinator, bot):
     app.router.add_get("/", page)
     app.router.add_get("/assets/{asset}", page)
     app.router.add_get("/api/state", state)
+    app.router.add_get("/api/desktop", desktop)
     app.router.add_get("/api/events", events)
     async def artifact(request):
         chat, mid = request.query["chat"], request.query["mid"]
@@ -488,6 +493,16 @@ async def serve(args):
 
 
 def main():
+    if getattr(sys, "frozen", False) and (
+        len(sys.argv) == 1
+        or (sys.platform == "darwin" and all(arg.startswith("-psn_") for arg in sys.argv[1:]))
+    ):
+        try:
+            open_desktop(default_state_dir().resolve(), 47325)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            desktop_error(str(exc))
+            raise SystemExit(1) from exc
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--mcp-headers":
         from .mcp_headers import write_headers
         write_headers(sys.argv[2])

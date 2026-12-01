@@ -13,12 +13,30 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
+
+import tomllib
 
 
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path != "/v1/models":
+            self.send_error(404)
+            return
+        if parse_qs(url.query).get("client_version") != [self.server.client_version]:
+            self.send_error(400, "Incorrect model catalog client_version")
+            return
+        body = json.dumps({"models": [self.server.sol]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         if self.path != "/v1/responses":
@@ -69,18 +87,44 @@ def until(proc, operation, limit=90):
     raise RuntimeError(f"Приложение не прошло проверку, код завершения {proc.poll()}")
 
 
-def smoke(binary):
+def check_picker(url, label, channel):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=channel)
+        try:
+            page = browser.new_page()
+            page.goto(url)
+            page.get_by_role("button", name="Выбрать модель", exact=True).click()
+            page.locator("#composer-options button").filter(has_text=label).click()
+            page.locator("#model-name").get_by_text(label, exact=True).wait_for()
+        finally:
+            browser.close()
+
+
+def smoke(binary, browser_channel=None):
     with (
         tempfile.TemporaryDirectory() as tmp,
         ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as fixture,
     ):
+        rust = Path(__file__).resolve().parents[1] / "codex-rs"
+        with (rust / "Cargo.toml").open("rb") as source:
+            version = tomllib.load(source)["workspace"]["package"]["version"]
+        fixture.client_version = version.split("-", 1)[0].split("+", 1)[0]
+        assert fixture.client_version != "0.0.0"
+        models = json.loads(
+            (rust / "models-manager/models.json").read_text(encoding="utf-8")
+        )
+        fixture.sol = next(m for m in models["models"] if m["slug"] == "gpt-6.2-sol")
+        fixture.sol["display_name"] = "Sol из тестового каталога"
         threading.Thread(target=fixture.serve_forever, daemon=True).start()
         root = Path(tmp)
         native = root / "codex"
         native.mkdir()
         (native / "config.toml").write_text(
             'model_provider="fixture"\nmodel="gpt-6.2-sol"\n[analytics]\nenabled=false\n[model_providers.fixture]\nname="fixture"\nwire_api="responses"\n'
-            f'base_url="http://127.0.0.1:{fixture.server_port}/v1"\nenv_key="SOFIA_FIXTURE_KEY"\n',
+            f'base_url="http://127.0.0.1:{fixture.server_port}/v1"\nenv_key="SOFIA_FIXTURE_KEY"\n'
+            f'model_catalog_url="http://127.0.0.1:{fixture.server_port}/v1/models"\n',
             encoding="utf-8",
         )
         env = dict(os.environ, CODEX_HOME=str(native), SOFIA_FIXTURE_KEY="fixture")
@@ -128,7 +172,15 @@ def smoke(binary):
                 state = api("state")
                 chat = state["active"]
                 sol = "codex:gpt-6.2-sol"
-                assert sol in {m["key"] for m in state["composer"]["models"]}
+                assert {m["key"]: m["name"] for m in state["composer"]["models"]}.get(
+                    sol
+                ) == fixture.sol["display_name"], state["composer"]
+                if browser_channel:
+                    check_picker(
+                        f"http://127.0.0.1:{port}",
+                        fixture.sol["display_name"],
+                        browser_channel,
+                    )
                 api("composer", {"chat": chat, "operation": "model", "key": sol})
                 assert api("state")["composer"]["key"] == sol
                 project = root / "Проект Сони"
@@ -182,6 +234,8 @@ def smoke(binary):
                 "platform": platform.platform(),
                 "arch": platform.machine(),
                 "native_turn": True,
+                "model_catalog_client_version": fixture.client_version,
+                "browser": browser_channel,
                 "workspace_after_restart": True,
                 "fts_after_restart": True,
             },
@@ -193,4 +247,6 @@ def smoke(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    smoke(parser.parse_args().binary.resolve())
+    parser.add_argument("--browser-channel", choices=["msedge", "chrome"])
+    args = parser.parse_args()
+    smoke(args.binary.resolve(), args.browser_channel)

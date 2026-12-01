@@ -10,6 +10,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
 OutputBaseFilename=product
+SetupIconFile={#SetupIcon}
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -23,8 +24,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Sofia"; Filename: "{app}\sofia.exe"
-Name: "{autodesktop}\Sofia"; Filename: "{app}\sofia.exe"
+Name: "{autoprograms}\Sofia"; Filename: "{app}\sofia.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Sofia"; Filename: "{app}\sofia.exe"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\sofia.exe"; Description: "{cm:LaunchProgram,Sofia}"; Flags: nowait postinstall skipifsilent
