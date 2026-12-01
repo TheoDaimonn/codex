@@ -563,9 +563,17 @@ impl GoalRuntimeHandle {
             .map(|options| options.as_ref().clone())
             .unwrap_or_default();
         let selection = self.daybreak_for_goal(&goal.goal_id);
+        let checkpoint = self
+            .inner
+            .state_dbs
+            .thread_goals()
+            .goal_checkpoint(self.thread_id(), &goal.goal_id)
+            .await
+            .map_err(|err| err.to_string())?;
         let request = continuation_request(
             &protocol_goal_from_state(goal),
             thread.config().await.update_plan_enabled,
+            checkpoint,
         );
 
         let snapshot = match selection {

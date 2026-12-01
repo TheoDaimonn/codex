@@ -59,14 +59,20 @@ pub(crate) const GOAL_OBJECTIVE_CONTEXT: &str = "goal_objective";
 pub(crate) fn continuation_request(
     goal: &ThreadGoal,
     update_plan_enabled: bool,
+    checkpoint: Option<String>,
 ) -> TurnInputRequest {
     let steering = goal_context_input_item(continuation_prompt(goal, update_plan_enabled));
-    TurnInputRequest::new(TurnInput::ResponseItem(steering)).with_additional_context(
-        std::collections::BTreeMap::from([(
-            GOAL_OBJECTIVE_CONTEXT.to_owned(),
-            AdditionalContextEntry::new(goal.objective.clone(), AdditionalContextKind::Untrusted),
-        )]),
-    )
+    let mut context = std::collections::BTreeMap::from([(
+        GOAL_OBJECTIVE_CONTEXT.to_owned(),
+        AdditionalContextEntry::new(goal.objective.clone(), AdditionalContextKind::Untrusted),
+    )]);
+    if let Some(checkpoint) = checkpoint {
+        context.insert(
+            "goal_checkpoint".to_string(),
+            AdditionalContextEntry::new(checkpoint, AdditionalContextKind::Untrusted),
+        );
+    }
+    TurnInputRequest::new(TurnInput::ResponseItem(steering)).with_additional_context(context)
 }
 
 fn goal_context_input_item(prompt: String) -> ResponseItem {

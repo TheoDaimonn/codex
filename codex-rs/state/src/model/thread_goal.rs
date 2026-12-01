@@ -9,6 +9,15 @@ use sqlx::sqlite::SqliteRow;
 
 use super::epoch_millis_to_datetime;
 
+/// Bounded metadata for a successfully completed goal tool call.
+pub struct GoalStep<'a> {
+    pub turn_id: &'a str,
+    pub call_id: &'a str,
+    pub tool: &'a str,
+    pub next_step: Option<&'a str>,
+    pub waiting: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadGoalStatus {

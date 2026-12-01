@@ -32,15 +32,18 @@ fn enabled_checklist_preserves_the_original_continuation_prompt() {
         InternalContextSource::from_static("goal"),
         original,
     ));
-    let request = steering::continuation_request(&goal, /*update_plan_enabled*/ true);
+    let request = steering::continuation_request(&goal, /*update_plan_enabled*/ true, None);
     assert_eq!(request.input, TurnInput::ResponseItem(expected));
 }
 
 #[test]
 fn disabled_checklist_preserves_goal_text_that_mentions_the_tool() {
     let objective = "Inspect update_plan.\n\n## Plan tool\nThis is user task data.";
-    let request =
-        steering::continuation_request(&test_goal(objective), /*update_plan_enabled*/ false);
+    let request = steering::continuation_request(
+        &test_goal(objective),
+        /*update_plan_enabled*/ false,
+        None,
+    );
     let entry = &request.additional_context.as_ref().expect("goal context")["goal_objective"];
     assert_eq!(entry.kind, AdditionalContextKind::Untrusted);
     assert_eq!(entry.value, objective);
@@ -53,6 +56,20 @@ fn disabled_checklist_preserves_goal_text_that_mentions_the_tool() {
     assert!(!text.contains(objective));
     assert!(!text.contains("If update_plan is available"));
     assert!(text.contains("Completion audit:"));
+}
+
+#[test]
+fn checkpoint_is_untrusted_context_separate_from_the_objective() {
+    let packet = r#"{"next":"verify edits","recent":[]}"#;
+    let request =
+        steering::continuation_request(&test_goal("Ship it"), true, Some(packet.to_string()));
+    let context = request.additional_context.expect("goal context");
+    assert_eq!(
+        context["goal_checkpoint"].kind,
+        AdditionalContextKind::Untrusted
+    );
+    assert_eq!(context["goal_checkpoint"].value, packet);
+    assert_eq!(context["goal_objective"].value, "Ship it");
 }
 
 fn test_goal(objective: &str) -> ThreadGoal {

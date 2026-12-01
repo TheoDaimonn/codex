@@ -21,6 +21,7 @@ use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolFinishInput;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
+use codex_extension_api::ToolStartInput;
 use codex_extension_api::TurnAbortInput;
 use codex_extension_api::TurnErrorInput;
 use codex_extension_api::TurnLifecycleContributor;
@@ -38,6 +39,7 @@ use crate::accounting::BudgetLimitedGoalDisposition;
 use crate::accounting::GoalAccountingState;
 use crate::analytics::GoalAnalytics;
 use crate::api::GoalService;
+use crate::checkpoint::PendingSteps;
 use crate::events::GoalEventEmitter;
 use crate::metrics::GoalMetrics;
 use crate::runtime::ActiveGoalStopReason;
@@ -479,6 +481,22 @@ impl<C> ToolLifecycleContributor for GoalExtension<C>
 where
     C: Send + Sync + 'static,
 {
+    fn on_tool_start<'a>(&'a self, input: ToolStartInput<'a>) -> ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            if let Some(runtime) = goal_runtime_handle(input.thread_store)
+                && runtime.is_enabled()
+                && let Some(goal_id) = runtime
+                    .accounting_state()
+                    .current_active_goal_id_for_turn(input.turn_id)
+            {
+                input
+                    .turn_store
+                    .get_or_init(PendingSteps::default)
+                    .capture(&input, goal_id);
+            }
+        })
+    }
+
     fn on_tool_finish<'a>(&'a self, input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
         Box::pin(async move {
             let Some(runtime) = goal_runtime_handle(input.thread_store) else {
@@ -486,6 +504,29 @@ where
             };
             if !runtime.is_enabled() {
                 return;
+            }
+            if let Some(step) = input
+                .turn_store
+                .get::<PendingSteps>()
+                .and_then(|pending| pending.finish(input.call_id))
+                && matches!(input.outcome, ToolCallOutcome::Completed { success: true })
+                && let Err(err) = self
+                    .state_dbs
+                    .thread_goals()
+                    .record_goal_step(
+                        runtime.thread_id(),
+                        &step.goal_id,
+                        codex_state::GoalStep {
+                            turn_id: input.turn_id,
+                            call_id: input.call_id,
+                            tool: &input.tool_name.to_string(),
+                            next_step: step.next_step.as_deref(),
+                            waiting: step.waiting,
+                        },
+                    )
+                    .await
+            {
+                tracing::warn!("failed to persist goal checkpoint: {err}");
             }
             runtime.accounting_state().record_tool_outcome(
                 input.turn_id,

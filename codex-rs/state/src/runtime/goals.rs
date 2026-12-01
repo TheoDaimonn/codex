@@ -40,6 +40,70 @@ pub enum GoalAccountingMode {
 }
 
 impl GoalStore {
+    /// Record host-confirmed work for the goal that owned the call at dispatch.
+    pub async fn record_goal_step(
+        &self,
+        thread_id: ThreadId,
+        goal_id: &str,
+        step: crate::GoalStep<'_>,
+    ) -> anyhow::Result<()> {
+        let id = thread_id.to_string();
+        let mut tx = self.pool.begin_immediate().await?;
+        let inserted = sqlx::query(
+            "INSERT INTO thread_goal_steps(thread_id,goal_id,turn_id,call_id,tool,next_step,waiting)
+             SELECT thread_id,goal_id,?,?,?,?,? FROM thread_goals
+             WHERE thread_id=? AND goal_id=? AND status='active'
+             ON CONFLICT(thread_id,goal_id,turn_id,call_id) DO NOTHING",
+        )
+        .bind(step.turn_id)
+        .bind(step.call_id)
+        .bind(step.tool)
+        .bind(step.next_step)
+        .bind(step.waiting)
+        .bind(&id)
+        .bind(goal_id)
+        .execute(&mut *tx)
+        .await?;
+        if step.waiting && inserted.rows_affected() == 1 {
+            sqlx::query(
+                "INSERT OR IGNORE INTO thread_goal_continuation_deferrals(thread_id) VALUES(?)",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Return a bounded continuation packet; full tool inputs and outputs stay in the rollout.
+    pub async fn goal_checkpoint(
+        &self,
+        thread_id: ThreadId,
+        goal_id: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let rows: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT revision,substr(turn_id,1,160),substr(call_id,1,160),substr(tool,1,96),
+               (SELECT next_step FROM thread_goal_steps
+                  WHERE thread_id=s.thread_id AND goal_id=s.goal_id AND next_step IS NOT NULL
+                  ORDER BY revision DESC LIMIT 1)
+             FROM thread_goal_steps s WHERE thread_id=? AND goal_id=? ORDER BY revision DESC LIMIT 3",
+        )
+        .bind(thread_id.to_string())
+        .bind(goal_id)
+        .fetch_all(self.pool.as_ref())
+        .await?;
+        let Some((revision, _, _, _, next)) = rows.first() else {
+            return Ok(None);
+        };
+        let evidence: Vec<_> = rows.iter().map(|(_, turn, call, tool, _)| {
+            serde_json::json!({"turn": turn, "call": call, "tool": tool})
+        }).collect();
+        Ok(Some(
+            serde_json::json!({"revision": revision, "next": next, "recent": evidence}).to_string(),
+        ))
+    }
+
     pub async fn get_thread_goal(
         &self,
         thread_id: ThreadId,
@@ -662,6 +726,59 @@ mod tests {
             .upsert_thread(&metadata)
             .await
             .expect("test thread should be upserted");
+    }
+
+    #[tokio::test]
+    async fn checkpoints_deduplicate_and_defer_only_the_owning_goal() -> anyhow::Result<()> {
+        let runtime = test_runtime().await;
+        let thread = test_thread_id();
+        let db = runtime.thread_goals();
+        let goal = db
+            .replace_thread_goal(
+                thread,
+                "research",
+                crate::ThreadGoalStatus::Active,
+                Some(99),
+            )
+            .await?;
+        assert!(db.goal_checkpoint(thread, &goal.goal_id).await?.is_none());
+        let step = |call| crate::GoalStep {
+            turn_id: "t",
+            call_id: call,
+            tool: "schedules",
+            next_step: Some("review the result"),
+            waiting: true,
+        };
+        let (first, replay) = tokio::join!(
+            db.record_goal_step(thread, &goal.goal_id, step("c")),
+            db.record_goal_step(thread, &goal.goal_id, step("c")),
+        );
+        first?;
+        replay?;
+        let packet: serde_json::Value = serde_json::from_str(
+            &db.goal_checkpoint(thread, &goal.goal_id)
+                .await?
+                .expect("checkpoint"),
+        )?;
+        assert_eq!(packet["next"], "review the result");
+        assert_eq!(packet["recent"].as_array().expect("references").len(), 1);
+        assert!(db.has_thread_goal_continuation_deferral(thread).await?);
+        db.clear_thread_goal_continuation_deferral(thread).await?;
+        db.record_goal_step(thread, &goal.goal_id, step("c"))
+            .await?;
+        assert!(!db.has_thread_goal_continuation_deferral(thread).await?);
+        let replacement = db
+            .replace_thread_goal(thread, "new task", crate::ThreadGoalStatus::Active, None)
+            .await?;
+        db.record_goal_step(thread, &goal.goal_id, step("late"))
+            .await?;
+        assert!(
+            db.goal_checkpoint(thread, &replacement.goal_id)
+                .await?
+                .is_none()
+        );
+        assert!(!db.has_thread_goal_continuation_deferral(thread).await?);
+        Ok(())
     }
 
     #[tokio::test]

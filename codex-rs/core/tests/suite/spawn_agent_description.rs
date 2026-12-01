@@ -406,7 +406,7 @@ pub(super) async fn model_catalog_refresh_requests(
     let expected_inherited_model_guidance = if multi_agent_version == MultiAgentVersion::V2
         && model_catalog_in_context
     {
-        "Spawned agents inherit your current model by default. Do not set the `model` field unless the user explicitly asks for a different model."
+        "Spawned agents inherit your current model by default. Set `model` for an explicitly requested override or choose from the quota-aware worker models offered by the host."
     } else {
         "Spawned agents inherit your current model by default. Omit `model` to use that preferred default; set `model` only when an explicit override is needed."
     };
@@ -418,7 +418,7 @@ pub(super) async fn model_catalog_refresh_requests(
         description.contains(
             "Do not set the `model` field unless the user explicitly asks for a different model."
         ),
-        multi_agent_version == MultiAgentVersion::V1 || model_catalog_in_context,
+        multi_agent_version == MultiAgentVersion::V1,
         "expected model override usage guidance in spawn_agent description: {description:?}"
     );
     assert!(

@@ -78,6 +78,7 @@ pub use model::ThreadAttachmentArchiveFilter;
 pub use model::ThreadAttachmentOwner;
 pub use model::ThreadAttachmentOwnerPage;
 pub use model::ThreadAttachmentPage;
+pub use model::GoalStep;
 pub use model::ThreadGoal;
 pub use model::ThreadGoalStatus;
 pub use model::ThreadMetadata;

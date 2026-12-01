@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>sofia</title>
+    <link rel="icon" href="/assets/sofia.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/style.css" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#111218" />
+    <script defer src="/assets/ui.js"></script>
+    <script defer src="/assets/app.js"></script>
+    <script defer src="/assets/composer.js"></script>
+    <script defer src="/assets/knowledge-map.js"></script>
+    <script defer src="/assets/knowledge.js"></script>
+    <script defer src="/assets/automations.js"></script>
+    <script defer src="/assets/devices.js"></script>
+    <script defer src="/assets/providers.js"></script>
+    <script defer src="/assets/artifacts.js"></script>
+    <script defer src="/assets/usage.js"></script>
+    <script defer src="/assets/agents.js"></script>
+  </head>
+  <body>
+    <main id="shell">
+      <aside id="sidebar" aria-label="Боковая панель">
+        <div class="brand">
+          <i data-icon="brand"></i><span>sofia</span
+          ><button
+            class="icon-button mobile-only"
+            id="close-menu"
+            aria-label="Закрыть меню"
+          >
+            <i data-icon="close"></i>
+          </button>
+        </div>
+        <button
+          id="new"
+          class="new-chat"
+          aria-label="Начать новую общую беседу"
+        >
+          <i data-icon="plus"></i>Новая беседа
+        </button>
+        <div class="section-title">Текущий диалог</div>
+        <nav aria-label="Разделы">
+          <button data-page="chat" class="selected">
+            <i data-icon="chat"></i>Беседы
+          </button>
+          <button data-page="memory"><i data-icon="layers"></i>Память</button>
+        </nav>
+        <div class="section-title">Общее пространство</div>
+        <nav aria-label="Общее пространство">
+          <button data-page="knowledge">
+            <i data-icon="graph"></i>Knowledge
+          </button>
+          <button data-page="agents"><i data-icon="agents"></i>Агенты</button>
+          <button data-page="automations">
+            <i data-icon="clock"></i>Автоматизации
+          </button>
+          <button data-page="usage">
+            <i data-icon="usage"></i>Потребление
+          </button>
+          <button data-page="settings">
+            <i data-icon="settings"></i>Подключения
+          </button>
+        </nav>
+        <section class="history">
+          <div class="section-title">История бесед</div>
+          <div id="chats"></div>
+        </section>
+        <div class="sidebar-bottom">
+          <div class="connection">
+            <i id="dot"></i><span id="status">Подключаюсь</span>
+          </div>
+        </div>
+      </aside>
+      <button
+        class="scrim"
+        id="menu-scrim"
+        aria-label="Закрыть навигацию"
+        hidden
+      ></button>
+      <section id="panel">
+        <header class="topbar">
+          <button
+            class="icon-button mobile-only"
+            id="open-menu"
+            aria-label="Открыть меню"
+            aria-controls="sidebar"
+            aria-expanded="false"
+          >
+            <i data-icon="menu"></i>
+          </button>
+          <div class="breadcrumb">
+            <i id="page-symbol" data-icon="chat"></i
+            ><span id="section-name">Беседы</span
+            ><span id="crumb-separator" aria-hidden="true">/</span
+            ><strong id="title">Новая беседа</strong>
+          </div>
+          <button
+            id="open-workspace"
+            title="Выбрать рабочую папку"
+            aria-label="Выбрать рабочую папку"
+          >
+            <i data-icon="folder"></i
+            ><span id="workspace-name">Рабочая папка</span
+            ><i data-icon="chevrons"></i>
+          </button>
+        </header>
+        <div id="chat" class="page is-empty">
+          <div id="welcome" class="content-width">
+            <section class="landscape">
+              <div class="greeting">
+                <span class="assistant-identity"
+                  ><i data-icon="spark"></i>Соня</span
+                >
+                <h1>Чем займёмся?</h1>
+                <button
+                  class="hero-folder"
+                  id="welcome-workspace"
+                  type="button"
+                >
+                  Открыть папку проекта<i data-icon="diagonal"></i>
+                </button>
+              </div>
+            </section>
+          </div>
+          <div id="messages" role="log" aria-label="Сообщения"></div>
+          <div id="approvals" class="content-width"></div>
+          <div class="content-width" id="chat-goal"></div>
+          <form id="composer" class="content-width">
+            <textarea
+              id="input"
+              rows="2"
+              placeholder="Напиши Соне…"
+              aria-label="Сообщение Соне"
+              required
+            ></textarea>
+            <div class="composer-controls">
+              <button
+                type="button"
+                class="model-chip"
+                id="composer-model"
+                aria-label="Выбрать модель"
+                aria-haspopup="dialog"
+                aria-controls="composer-menu"
+                aria-expanded="false"
+                title="Выбрать модель"
+              >
+                <i data-icon="model"></i
+                ><span class="chip-value"
+                  ><small>Модель</small><span id="model-name">Codex</span></span
+                ><i data-icon="chevron"></i>
+              </button>
+              <button
+                type="button"
+                class="model-chip"
+                id="composer-effort"
+                aria-label="Уровень рассуждений"
+                aria-haspopup="dialog"
+                aria-controls="composer-menu"
+                aria-expanded="false"
+                title="Уровень рассуждений"
+              >
+                <i data-icon="settings"></i
+                ><span class="chip-value"
+                  ><small>Рассуждения</small
+                  ><span id="effort-name">Авто</span></span
+                ><i data-icon="chevron"></i>
+              </button>
+              <button
+                id="goal-shortcut"
+                type="button"
+                class="model-chip"
+                title="Цель беседы"
+              >
+                /goal
+              </button>
+              <small>Shift + Enter для новой строки</small
+              ><button
+                class="send"
+                type="submit"
+                id="send"
+                aria-label="Отправить"
+                title="Отправить"
+              >
+                <i data-icon="arrow-up"></i>
+              </button>
+            </div>
+          </form>
+          <div id="starters" class="content-width">
+            <button
+              type="button"
+              data-prompt="Изучи рабочую папку и объясни, как устроен проект и с чего начать."
+            >
+              <span class="tile-icon violet"><i data-icon="code"></i></span
+              ><strong>Разобрать проект</strong
+              ><small>Структура и точки входа</small
+              ><i class="tile-arrow" data-icon="diagonal"></i>
+            </button>
+            <button
+              type="button"
+              data-prompt="Помоги найти в памяти решение по теме: "
+            >
+              <span class="tile-icon teal"><i data-icon="layers"></i></span
+              ><strong>Найти в памяти</strong
+              ><small>Факты и прошлые решения</small
+              ><i class="tile-arrow" data-icon="diagonal"></i>
+            </button>
+            <button
+              type="button"
+              data-prompt="Разбей на шаги следующую задачу: "
+            >
+              <span class="tile-icon amber"><i data-icon="list"></i></span
+              ><strong>Составить план</strong
+              ><small>Шаги для новой задачи</small
+              ><i class="tile-arrow" data-icon="diagonal"></i>
+            </button>
+          </div>
+        </div>
+        <div id="memory" class="page scroll" hidden>
+          <div class="page-heading">
+            <span class="page-glyph"><i data-icon="layers"></i></span>
+            <h1>Память беседы</h1>
+            <p>Факты, которые Соня использует в текущем диалоге.</p>
+          </div>
+          <div class="actions">
+            <button id="context-reset">Пересобрать контекст беседы</button>
+          </div>
+          <div id="claims"></div>
+          <form id="claim-form" class="card" hidden>
+            <h2>Утверждение</h2>
+            <label>Источник<select id="claim-source" required></select></label
+            ><label>Домен<input id="claim-domain" required /></label
+            ><label
+              >Факт<textarea id="claim-text" rows="3" required></textarea>
+            </label>
+            <div class="actions">
+              <button type="submit" class="primary">Сохранить</button
+              ><button type="button" id="claim-cancel">Отменить</button>
+            </div>
+          </form>
+        </div>
+        <div id="knowledge" class="page scroll" hidden>
+          <div class="page-heading">
+            <span class="page-glyph"><i data-icon="graph"></i></span>
+            <h1>Knowledge</h1>
+            <p>Личные знания, навыки и связи между ними.</p>
+          </div>
+          <form id="graph-search" class="actions">
+            <label
+              >Поиск по опыту<input
+                id="graph-query"
+                type="search"
+                maxlength="2000" /></label
+            ><label>Домен<input id="graph-domain" maxlength="200" /></label
+            ><button>Найти</button>
+          </form>
+          <div class="actions">
+            <button class="primary" id="graph-new">
+              <i data-icon="plus"></i>Создать запись</button
+            ><button id="graph-import">Импорт из Codex</button
+            ><button id="graph-mcp">Добавить MCP</button
+            ><button id="graph-review">Годовая ревизия</button
+            ><button id="graph-back" hidden>← Назад</button>
+          </div>
+          <div id="graph-results" aria-live="polite"></div>
+        </div>
+        <div id="agents" class="page scroll" hidden>
+          <div class="page-heading">
+            <span class="page-glyph"><i data-icon="agents"></i></span>
+            <h1>Агенты</h1>
+            <p>Профили и знания доступны Соне во всех беседах.</p>
+          </div>
+          <div class="actions">
+            <button class="primary" id="worker-new">
+              <i data-icon="plus"></i>Поручение воркеру</button
+            ><button id="research-new">Исследование</button
+            ><button id="role-new">Новый профиль</button>
+          </div>
+          <div id="worker-editor"></div>
+          <section class="card">
+            <h2>Общий пул агентов</h2>
+            <div id="team-profiles"></div>
+          </section>
+          <section class="card">
+            <h2>Поручения из всех бесед</h2>
+            <div id="team-runs"></div>
+          </section>
+        </div>
+        <div id="automations" class="page scroll" hidden>
+          <div class="page-heading">
+            <span class="page-glyph"><i data-icon="clock"></i></span>
+            <h1>Автоматизации</h1>
+            <p>Расписания и повторяющиеся задачи Сони.</p>
+          </div>
+          <div class="actions">
+            <button class="primary" id="job-new">
+              <i data-icon="plus"></i>Создать расписание</button
+            ><button id="job-route">Модели и резерв</button>
+          </div>
+          <div id="job-list"></div>
+        </div>
+        <div id="usage" class="page scroll" hidden>
+          <div class="page-heading">
+            <span class="page-glyph"><i data-icon="usage"></i></span>
+            <h1>Потребление</h1>
+            <p>Токены и остаток квоты на этом устройстве.</p>
+          </div>
+          <div class="actions">
+            <label
+              >Период<select id="usage-days">
+                <option value="7">7 дней</option>
+                <option value="30">30 дней</option>
+                <option value="90">90 дней</option>
+              </select></label
+            ><button id="usage-refresh">Обновить</button>
+          </div>
+          <div id="usage-data" aria-live="polite"></div>
+          <section class="card">
+            <h2>Остаток квоты</h2>
+            <div id="usage-quota"></div>
+          </section>
+        </div>
+        <div id="settings" class="page scroll" hidden>
+          <div class="page-heading">
+            <span class="page-glyph"><i data-icon="settings"></i></span>
+            <h1>Подключения</h1>
+            <p>Модели, каналы связи и устройства.</p>
+          </div>
+          <div
+            id="settings-tabs"
+            class="tabbar"
+            aria-label="Категории подключений"
+          >
+            <button data-settings="models" aria-pressed="true">Модели</button
+            ><button data-settings="telegram" aria-pressed="false">
+              Telegram</button
+            ><button data-settings="devices" aria-pressed="false">
+              Устройства</button
+            ><button data-settings="quota" aria-pressed="false">Лимиты</button
+            ><button data-settings="about" aria-pressed="false">
+              О приложении
+            </button>
+          </div>
+          <section class="card settings-card" data-settings-panel="models">
+            <h2>Подписки и модели</h2>
+            <div class="auth-connections">
+              <div>
+                <strong>ChatGPT</strong
+                ><small id="native-account">Аккаунт Codex</small
+                ><button id="native-login">Войти в ChatGPT</button
+                ><button id="native-logout">Выйти из Codex</button>
+              </div>
+              <div>
+                <strong>Google AI</strong
+                ><small>Личная подписка через Antigravity</small
+                ><button id="google-subscription">Войти через Google</button
+                ><button id="google-logout" hidden>Отключить Google AI</button
+                ><a
+                  id="google-install"
+                  target="_blank"
+                  rel="noreferrer"
+                  href="https://antigravity.google/docs/getting-started?tab=cli"
+                  >Установить Antigravity CLI</a
+                >
+              </div>
+            </div>
+            <p id="account-feedback" role="status"></p>
+            <div id="profile-list"></div>
+            <div class="actions">
+              <button id="profile-new">Добавить подключение</button
+              ><button id="settings-mcp">Подключить MCP</button>
+            </div>
+            <div id="profile-editor"></div>
+            <div id="mcp-connections"></div>
+          </section>
+          <section
+            class="card settings-card"
+            data-settings-panel="devices"
+            hidden
+          >
+            <h2>Аккаунт и устройства</h2>
+            <p id="device-status"></p>
+            <form id="device-login">
+              <label
+                >Google OAuth client ID (Desktop)<input
+                  id="google-client"
+                  required
+              /></label>
+              <label
+                >Секрет настольного OAuth-клиента<input
+                  id="google-secret"
+                  type="password"
+                  autocomplete="off"
+              /></label>
+              <button>Войти через Google</button>
+            </form>
+            <div id="device-sync" hidden>
+              <label
+                >Код с первого устройства<input
+                  id="pair-key"
+                  type="password"
+                  autocomplete="off"
+              /></label>
+              <div class="actions">
+                <button id="new-owner">Включить на первом устройстве</button
+                ><button id="join-owner">Подключить это устройство</button>
+                <button id="sync-now">Синхронизировать</button
+                ><button id="show-key">Показать код</button
+                ><button id="sync-conflicts">Конфликты</button>
+              </div>
+              <div id="device-detail"></div>
+            </div>
+          </section>
+          <section
+            class="card settings-card"
+            data-settings-panel="quota"
+            hidden
+          >
+            <h2>Codex</h2>
+            <div id="limits"></div>
+            <button id="refresh">Обновить лимиты</button>
+          </section>
+          <section
+            class="card settings-card"
+            data-settings-panel="telegram"
+            hidden
+          >
+            <h2>Telegram</h2>
+            <div id="bot-status"></div>
+            <form id="bot-form">
+              <label
+                >Токен бота<input
+                  id="bot-token"
+                  type="password"
+                  autocomplete="off"
+                  required /></label
+              ><label
+                >Пароль для участников<input
+                  id="bot-password"
+                  type="password"
+                  autocomplete="new-password"
+                  required /></label
+              ><label
+                >Telegram ID владельца для подтверждений<input
+                  id="bot-owner"
+                  inputmode="numeric" /></label
+              ><button class="primary">Подключить бота</button>
+            </form>
+          </section>
+          <section
+            class="card settings-card"
+            data-settings-panel="about"
+            hidden
+          >
+            <h2>О приложении</h2>
+            <p id="about-product">sofia</p>
+            <p>
+              Соня работает на движке Codex и хранит беседы и опыт на этом
+              устройстве.
+            </p>
+          </section>
+        </div>
+        <div id="notice" role="alert" hidden></div>
+      </section>
+    </main>
+    <div
+      id="composer-menu"
+      popover="auto"
+      role="dialog"
+      aria-labelledby="composer-menu-title"
+    >
+      <h2 id="composer-menu-title"></h2>
+      <div id="composer-options"></div>
+      <div id="composer-footer"></div>
+    </div>
+    <dialog id="artifact-dialog">
+      <header class="actions">
+        <h2>Файлы ответа</h2>
+        <button id="artifact-close">Закрыть</button>
+      </header>
+      <div id="artifact-list" class="actions"></div>
+      <div id="artifact-preview"></div>
+    </dialog>
+    <dialog id="workspace-dialog" aria-labelledby="workspace-title">
+      <header class="dialog-heading">
+        <div>
+          <i data-icon="folder"></i>
+          <h2 id="workspace-title">Рабочая папка</h2>
+        </div>
+        <button
+          type="button"
+          class="icon-button"
+          id="workspace-close"
+          aria-label="Закрыть выбор папки"
+        >
+          <i data-icon="close"></i>
+        </button>
+      </header>
+      <form id="workspace-path-form">
+        <label for="workspace-path">Путь к папке</label>
+        <div class="path-input">
+          <input
+            id="workspace-path"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          /><button type="submit">Перейти</button>
+        </div>
+      </form>
+      <div id="workspace-shortcuts" class="folder-shortcuts"></div>
+      <div class="folder-tools">
+        <button id="workspace-up" type="button">
+          <i data-icon="up-folder"></i>На уровень выше</button
+        ><label
+          ><input id="workspace-hidden" type="checkbox" />Скрытые папки</label
+        >
+      </div>
+      <div id="workspace-list" aria-label="Вложенные папки"></div>
+      <p id="workspace-error" class="error" role="alert"></p>
+      <div class="dialog-footer">
+        <button id="workspace-detach" type="button">Без проекта</button>
+        <button id="workspace-cancel" type="button">Отменить</button
+        ><button id="workspace-select" class="primary" type="button">
+          Выбрать эту папку
+        </button>
+      </div>
+    </dialog>
+    <dialog id="recall-dialog" aria-label="Что я вспомнила?">
+      <h2>Что я вспомнила?</h2>
+      <div id="recall-facts"></div>
+      <form method="dialog"><button>Закрыть</button></form>
+    </dialog>
+    <dialog id="confirm">
+      <form method="dialog">
+        <h2>Начать новую беседу?</h2>
+        <p>
+          Я очищу рабочую память текущей беседы. Переписка останется в истории.
+        </p>
+        <label for="new-mode">Рабочая папка новой беседы</label
+        ><select id="new-mode"></select>
+        <div class="actions">
+          <button value="cancel">Отменить</button
+          ><button class="primary" value="ok">Начать</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

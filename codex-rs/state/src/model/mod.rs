@@ -37,6 +37,7 @@ pub use thread_attachment::ThreadAttachmentArchiveFilter;
 pub use thread_attachment::ThreadAttachmentOwner;
 pub use thread_attachment::ThreadAttachmentOwnerPage;
 pub use thread_attachment::ThreadAttachmentPage;
+pub use thread_goal::GoalStep;
 pub use thread_goal::ThreadGoal;
 pub use thread_goal::ThreadGoalStatus;
 pub use thread_metadata::Anchor;
