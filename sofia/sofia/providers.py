@@ -4,14 +4,12 @@ import asyncio
 import hashlib
 import json
 import secrets
-import ssl
 import time
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import aiohttp
 import keyring
-import truststore
 from aiohttp import web
 
 from .adapters import Translation, chat_request, functions, gemini_request, sse
@@ -67,9 +65,7 @@ class Providers:
 
     async def open(self, models_mcp=None):
         self.http = aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(
-                ssl=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ),
+            connector=aiohttp.TCPConnector(ssl=False),
             timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=180),
         )
         app = web.Application(client_max_size=24 * 1024 * 1024)
@@ -193,10 +189,6 @@ class Providers:
                     body.extend(chunk)
                     if len(body) > CATALOG_LIMIT:
                         raise ValueError("Ответ /models слишком большой.")
-        except aiohttp.ClientConnectorCertificateError:
-            raise ValueError(
-                "Система не доверяет TLS-сертификату API. Проверьте адрес и сертификаты в настройках ОС."
-            ) from None
         except (aiohttp.ClientError, TimeoutError):
             raise ValueError(
                 "Не удалось получить список моделей с этого адреса."

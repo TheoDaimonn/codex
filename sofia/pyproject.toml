@@ -14,7 +14,6 @@ dependencies = [
     "keyring>=25,<26",
     "ladybug==0.23.1",
     "pyjwt[crypto]>=2.10,<3",
-    "truststore>=0.10,<1",
     "tzdata>=2025.1",
 ]
 
